@@ -55,6 +55,12 @@ npm run dev
 
 Open the local URL printed by Vite, usually `http://localhost:5173`. The server listens on port `5000` by default. To use another server URL, create `client/.env` with `VITE_API_URL=http://localhost:5000` and replace the value as needed.
 
+## Deploy the client to Vercel
+
+Create a Vercel project for this repository and set its **Root Directory** to `client`. Use `npm run build` as the build command and `dist` as the output directory. The client build is also available locally with `cd client && npm run build`.
+
+The API is a separate Express app in `server/`; deploy it separately and set the Vercel project's `VITE_API_URL` environment variable to the deployed API's base URL. The API must allow requests from the deployed client origin.
+
 ## API routes
 
 | Method | Route | Purpose |

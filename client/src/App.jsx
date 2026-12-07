@@ -1,6 +1,8 @@
+import AuthPanel from './AuthPanel.jsx'
+import { authApi, profileApi } from './api.js'
+import Dashboard from './Dashboard.jsx'
 import { useEffect, useState } from 'react'
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000'
 const TOKEN_STORAGE_KEY = 'sprout_auth_token'
 
 const initialForm = { name: '', email: '', allowance: '', stipend: '', fixedBills: '', savingsGoal: '' }
@@ -13,21 +15,12 @@ const fields = [
   { name: 'savingsGoal', label: 'Monthly savings goal', hint: 'A little goes a long way', icon: '◎' }
 ]
 
-function GoogleIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
-      <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
-      <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z" />
-      <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z" />
-      <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z" />
-    </svg>
-  )
-}
-
 function App() {
   const [token, setToken] = useState(() => localStorage.getItem(TOKEN_STORAGE_KEY) || '')
   const [user, setUser] = useState(null)
   const [checkingSession, setCheckingSession] = useState(() => Boolean(localStorage.getItem(TOKEN_STORAGE_KEY)))
+  const [showProfileEditor, setShowProfileEditor] = useState(false)
+  const [hasProfile, setHasProfile] = useState(false)
 
   const [authMode, setAuthMode] = useState('login')
   const [authForm, setAuthForm] = useState(initialAuthForm)
@@ -70,9 +63,7 @@ function App() {
     async function hydrateSession() {
       setCheckingSession(true)
       try {
-        const meResponse = await fetch(`${API_URL}/api/auth/me`, {
-          headers: { Authorization: `Bearer ${token}` }
-        })
+        const meResponse = await authApi.me(token)
         const meResult = await meResponse.json()
 
         if (!meResponse.ok) {
@@ -82,14 +73,13 @@ function App() {
         if (cancelled) return
         setUser(meResult.user)
 
-        const profileResponse = await fetch(`${API_URL}/api/profile`, {
-          headers: { Authorization: `Bearer ${token}` }
-        })
+        const profileResponse = await profileApi.get(token)
 
         if (profileResponse.ok) {
           const profileResult = await profileResponse.json()
           if (cancelled) return
           if (profileResult.profile) {
+            setHasProfile(true)
             setForm({
               name: profileResult.profile.name || meResult.user.name || '',
               email: profileResult.profile.email || meResult.user.email || '',
@@ -99,6 +89,7 @@ function App() {
               savingsGoal: String(profileResult.profile.savingsGoal ?? '')
             })
           } else {
+            setHasProfile(false)
             setForm({
               ...initialForm,
               name: meResult.user.name || '',
@@ -106,6 +97,7 @@ function App() {
             })
           }
         } else {
+          setHasProfile(false)
           setForm({
             ...initialForm,
             name: meResult.user.name || '',
@@ -140,22 +132,20 @@ function App() {
     setAuthStatus('')
 
     try {
-      const endpoint = authMode === 'login' ? '/api/auth/login' : '/api/auth/register'
       const payload = authMode === 'login'
         ? { email: authForm.email, password: authForm.password }
         : { name: authForm.name, email: authForm.email, password: authForm.password }
-
-      const response = await fetch(`${API_URL}${endpoint}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      })
+      const response = authMode === 'login'
+        ? await authApi.login(payload)
+        : await authApi.register(payload)
       const result = await response.json()
       if (!response.ok) throw new Error(result.message || 'Authentication failed.')
 
       localStorage.setItem(TOKEN_STORAGE_KEY, result.token)
       setToken(result.token)
       setUser(result.user)
+      setHasProfile(false)
+      setShowProfileEditor(false)
       setAuthForm(initialAuthForm)
       setForm({
         ...initialForm,
@@ -171,21 +161,20 @@ function App() {
 
   function continueWithGoogle() {
     setAuthStatus('')
-    window.location.href = `${API_URL}/api/auth/google`
+    window.location.href = authApi.googleUrl()
   }
 
   async function signOut() {
     try {
-      await fetch(`${API_URL}/api/auth/logout`, {
-        method: 'POST',
-        headers: token ? { Authorization: `Bearer ${token}` } : {}
-      })
+      await authApi.logout(token)
     } catch {
       // Clear local session even if server is unreachable
     }
     localStorage.removeItem(TOKEN_STORAGE_KEY)
     setToken('')
     setUser(null)
+    setHasProfile(false)
+    setShowProfileEditor(false)
     setForm(initialForm)
     setStatus('')
     setAuthStatus('')
@@ -201,19 +190,12 @@ function App() {
     setLoading(true)
     setStatus('')
     try {
-      const response = await fetch(`${API_URL}/api/profile`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          ...form,
-          allowance: Number(form.allowance),
-          stipend: Number(form.stipend || 0),
-          fixedBills: Number(form.fixedBills),
-          savingsGoal: Number(form.savingsGoal)
-        })
+      const response = await profileApi.save(token, {
+        ...form,
+        allowance: Number(form.allowance),
+        stipend: Number(form.stipend || 0),
+        fixedBills: Number(form.fixedBills),
+        savingsGoal: Number(form.savingsGoal)
       })
       const result = await response.json()
       if (response.status === 401) {
@@ -224,6 +206,8 @@ function App() {
         return
       }
       if (!response.ok) throw new Error(result.message || 'Could not save your profile.')
+      setHasProfile(true)
+      setShowProfileEditor(false)
       setStatus('Your profile is ready. Let’s make your money go further.')
     } catch (error) {
       setStatus(error.message === 'Failed to fetch' ? 'Can’t reach the server. Start the server and try again.' : error.message)
@@ -245,6 +229,14 @@ function App() {
         <span className="step-tag"><span className="step-dot" /> {checkingSession ? 'CHECKING SESSION' : 'SIGN IN TO CONTINUE'}</span>
       )}
     </header>
+    {user && !showProfileEditor ? (
+      <Dashboard
+        user={user}
+        form={form}
+        hasProfile={hasProfile}
+        onEditProfile={() => setShowProfileEditor(true)}
+      />
+    ) : (
     <section className="layout" id="home">
       <aside className="intro">
         <div className="eyebrow"><span /> MONEY, MADE MINDFUL</div>
@@ -285,63 +277,20 @@ function App() {
           <div className="form-footnote">NO PERFECT NUMBERS NEEDED. JUST A PLACE TO BEGIN.</div>
         </section>
       ) : (
-        <section className="form-panel">
-          <div className="form-heading">
-            <div>
-              <div className="eyebrow form-eyebrow">01 <span className="mini-line" /> {authMode === 'login' ? 'WELCOME BACK' : 'CREATE ACCOUNT'}</div>
-              <h2>{authMode === 'login' ? <>Sign in to<br />your Sprout space.</> : <>Create your<br />Sprout account.</>}</h2>
-              <p>{authMode === 'login' ? 'Sign in with your email and password, or continue with Google.' : 'Start with your email or Google to save your monthly plan.'}</p>
-            </div>
-            <div className="form-illustration"><span>₹</span><i>✳</i><b>↗</b></div>
-          </div>
-
-          <form onSubmit={submitAuth}>
-            <div className="auth-fields">
-              {authMode === 'register' && (
-                <label className="field">
-                  <span>Your name</span>
-                  <input name="name" value={authForm.name} onChange={updateAuth} placeholder="e.g. Aanya Sharma" required minLength="2" maxLength="60" />
-                </label>
-              )}
-              <label className="field">
-                <span>Email address</span>
-                <input type="email" name="email" value={authForm.email} onChange={updateAuth} placeholder="you@college.edu" required maxLength="120" />
-              </label>
-              <label className="field">
-                <span>Password</span>
-                <input type="password" name="password" value={authForm.password} onChange={updateAuth} placeholder={authMode === 'register' ? 'At least 6 characters' : 'Enter your password'} required minLength="6" maxLength="128" />
-              </label>
-            </div>
-
-            <div className="form-footer">
-              <span className="secure"><span>⌑</span> Your details stay yours</span>
-              <button type="submit" disabled={authLoading}>
-                {authLoading ? 'Please wait…' : authMode === 'login' ? 'Login' : 'Create account'} <span>↗</span>
-              </button>
-            </div>
-          </form>
-
-          <div className="auth-divider"><span>OR</span></div>
-
-          <button type="button" className="google-btn" onClick={continueWithGoogle} disabled={authLoading}>
-            <GoogleIcon />
-            <span>Continue with Google</span>
-          </button>
-
-          {authStatus && <p className="status" role="status">{authStatus}</p>}
-
-          <div className="auth-switch">
-            {authMode === 'login' ? (
-              <>New to Sprout? <button type="button" className="link-btn" onClick={() => { setAuthMode('register'); setAuthStatus('') }}>Create an account</button></>
-            ) : (
-              <>Already have an account? <button type="button" className="link-btn" onClick={() => { setAuthMode('login'); setAuthStatus('') }}>Sign in</button></>
-            )}
-          </div>
-
-          <div className="form-footnote">NO PERFECT NUMBERS NEEDED. JUST A PLACE TO BEGIN.</div>
-        </section>
+        <AuthPanel
+          mode={authMode}
+          setMode={setAuthMode}
+          form={authForm}
+          onFormChange={updateAuth}
+          onSubmit={submitAuth}
+          onGoogle={continueWithGoogle}
+          loading={authLoading}
+          status={authStatus}
+          setStatus={setAuthStatus}
+        />
       )}
     </section>
+    )}
     <footer className="page-footer"><span>SPROUT FINANCE <span>·</span> MADE FOR YOUR NEXT CHAPTER</span><span>YOUR MONEY, AT YOUR PACE <b>✳</b></span></footer>
   </main>
 }

@@ -1,43 +1,47 @@
 # Sprout — Student Finance
 
-A small starter app for student budget onboarding. A student enters their monthly income, fixed bills, and savings target. The server validates and saves the profile in MongoDB Atlas. This first version contains the onboarding task only.
+Sprout is a student budget and transaction tracker. The React/Vite client talks to an Express API backed by MongoDB/Mongoose. It supports email/password and Google sign-in, a monthly budget profile, savings activity, an income/expense ledger, UPI and bill OCR, PDF invoice extraction, CSV statement preview/import, and financial summaries.
 
-## Project structure
+## Architecture
 
 ```text
-client/
-  index.html
-  package.json
-  src/
-    App.jsx
-    main.jsx
-    styles.css
-server/
-  .env.example
-  package.json
-  src/
-    index.js
-.gitignore
-README.md
+client/src/
+  App.jsx, AuthPanel.jsx, Dashboard.jsx, Transactions.jsx, api.js
+server/src/
+  config/         Passport Google OAuth setup
+  controllers/    HTTP handlers for ledger, documents, and dashboard summary
+  middleware/     JWT authentication
+  models/         User, Profile, SavingsTransaction, Transaction
+  repositories/   Ledger database queries
+  routes/         Auth and transaction endpoints
+  services/       Ledger rules, OCR, PDF extraction, document parsing, and CSV parsing
+  index.js        Express app, profile and legacy savings endpoints
 ```
 
-## Requirements
+The ledger API derives the owner from the verified bearer token. Transaction amounts are accepted as rupees and stored as integer paise (`amountMinor`). Balances include paid records only and are derived from the opening balance plus paid income less paid expenses; editing and deleting a ledger entry therefore recomputes the result naturally. Unpaid invoices remain in history without reducing available balance. The old savings ledger remains separate.
 
-- Node.js 20 or newer
-- A MongoDB Atlas cluster and database user
+The User model stores local and Google identity providers on one MongoDB user record. Legacy `googleId` and `authProvider` fields remain readable so existing IDs and users continue to work. Google sign-in requires a verified provider email before it can link to an existing email account. Existing users are upgraded when they next authenticate through Google; no user IDs are replaced.
 
-## Configure MongoDB Atlas
+## Requirements and setup
 
-1. Create a database and database user in MongoDB Atlas.
-2. In Atlas Network Access, allow the IP address of the computer running the server.
-3. Copy `server/.env.example` to `server/.env` and replace the example URI values with your Atlas connection string. Keep the database name `student_finance` or choose a different name in the URI.
-4. Do not commit `server/.env`; it is ignored by Git.
+- Node.js 22.13 or newer (required by the PDF.js renderer used for scanned PDFs)
+- MongoDB (Atlas or local)
+- Google OAuth credentials only if Google sign-in is enabled
+- An English Tesseract model at `server/eng.traineddata`, or internet access for Tesseract.js to download it on first OCR use
 
-## Run the app
+Copy `server/.env.example` to `server/.env` and configure:
 
-Open two terminals from the project root.
+```dotenv
+MONGODB_URI=mongodb://127.0.0.1:27017/student_finance
+CLIENT_URL=http://localhost:5173
+JWT_SECRET=replace-with-a-long-random-secret
+PORT=5000
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+GOOGLE_CALLBACK_URL=http://localhost:5000/api/auth/google/callback
+```
 
-In the first terminal:
+Run the API and client in separate terminals:
 
 ```bash
 cd server
@@ -45,61 +49,59 @@ npm install
 npm run dev
 ```
 
-In the second terminal:
-
 ```bash
 cd client
 npm install
 npm run dev
 ```
 
-Open the local URL printed by Vite, usually `http://localhost:5173`. The server listens on port `5000` by default. To use another server URL, create `client/.env` with `VITE_API_URL=http://localhost:5000` and replace the value as needed.
+Vite uses `http://localhost:5000` by default. Set `client/.env` with `VITE_API_URL` to point it at a deployed API. The server creates MongoDB indexes from the Mongoose schemas at startup. No data migration is required for existing users; ledger transactions are stored in a new collection. Existing profiles receive a zero opening balance by default.
 
-## Deploy the client to Vercel
+## Authentication endpoints
 
-Create a Vercel project for this repository and set its **Root Directory** to `client`. Use `npm run build` as the build command and `dist` as the output directory. The client build is also available locally with `cd client && npm run build`.
+- `POST /api/auth/register` — `{ "name": "Aanya Sharma", "email": "aanya@example.com", "password": "..." }`
+- `POST /api/auth/login` — `{ "email": "aanya@example.com", "password": "..." }`
+- `GET /api/auth/me` — bearer token required
+- `GET /api/auth/google` and `GET /api/auth/google/callback` — configured OAuth flow
+- `POST /api/auth/logout` — client token is cleared; JWTs expire after seven days
 
-The API is a separate Express app in `server/`; deploy it separately and set the Vercel project's `VITE_API_URL` environment variable to the deployed API's base URL. The API must allow requests from the deployed client origin.
+Successful register/login responses contain `{ "token", "user" }`. Passwords are bcrypt hashed and omitted from normal user queries.
 
-## API routes
+## Profile and legacy savings endpoints
 
-| Method | Route | Purpose |
-| --- | --- | --- |
-| `GET` | `/api/health` | Reports that the API is running and whether MongoDB is connected. |
-| `POST` | `/api/profile` | Creates or updates a student profile using the email address as its identifier. |
-| `GET` | `/api/transactions` | Returns the signed-in user's savings balance and latest 100 transactions. Requires a bearer token. |
-| `POST` | `/api/transactions` | Adds or removes money from the signed-in user's savings. Requires a bearer token. |
+- `GET /api/profile` and `POST /api/profile` — authenticated budget profile. Amount fields include `allowance`, `stipend`, `fixedBills`, `savingsGoal`, and optional `openingBalance`, all in rupees.
+- `GET /api/savings` and `POST /api/savings` — authenticated savings deposit/withdrawal ledger. Its POST body is `{ "type": "deposit" | "withdrawal", "amount": 500, "note": "Monthly savings" }`; the response includes transaction and derived savings balance.
 
-### `POST /api/transactions` body
+The savings model/API from the starter is retained in the server as a separate ledger and savings balance is computed from its deposits and withdrawals. The new income/expense ledger is the source for dashboard balance and spending summaries.
 
-```json
-{
-  "type": "deposit",
-  "amount": 500,
-  "note": "Monthly savings"
-}
+## Finance ledger API
+
+All routes require `Authorization: Bearer <token>`.
+
+- `POST /api/transactions` — create `{ amount, type, category, description, merchant, transactionDate, transactionTime, paymentMethod, transactionReference, paymentStatus, source, notes }`. `amount` is a positive rupee amount with up to two decimal places; `type` is `income` or `expense`; payment status is `paid`, `unpaid`, or `unknown`. Responds `201 { "transaction": ... }`.
+- `GET /api/transactions?page=1&limit=20&type=expense&category=Food&from=YYYY-MM-DD&to=YYYY-MM-DD&search=cafe` — paginated list `{ transactions, page, limit, total, pages }`.
+- `GET /api/transactions/:id` — one owned transaction.
+- `PATCH /api/transactions/:id` — update supplied transaction fields using the same validation as creation.
+- `DELETE /api/transactions/:id` — deletes an owned transaction and returns `204`.
+- `POST /api/transactions/extract` — multipart field `file`; accepts PNG, JPEG, WebP, or PDF up to 10 MB. Returns classified, partially extracted fields and raw OCR/text; never creates a transaction.
+- `POST /api/transactions/csv/preview` — multipart field `file`, CSV only, up to 5 MB and 500 rows. Returns headers, row cells, suggested column mappings, ambiguous mappings, and a preview. The `balance` column is never suggested as the transaction amount.
+- `POST /api/transactions/csv/duplicates` — JSON `{ "transactions": [...] }`; returns per-row likely duplicate candidates based on reference, or matching user/date/type/amount and merchant. Heuristic matches are warnings, not silently discarded.
+- `POST /api/transactions/csv/import` — JSON `{ "transactions": [...] }`, up to 500 selected rows. Each row passes through the same transaction service and validation as manual entry. Response includes per-row successes and failures.
+- `GET /api/dashboard/summary` — authenticated lifetime and current-month totals, current balance, monthly budget remainder, daily safe-to-spend estimate, and category spending.
+
+Uploads are held in memory only and discarded after processing. Tesseract.js performs English image OCR and OCR of rendered scanned PDF pages. PDF.js extracts embedded PDF text first, handles up to 12 pages, and uses `@napi-rs/canvas` to render pages only when the text layer is empty. The structured document parser classifies UPI receipts, bills, and other financial documents; it prioritizes labelled paid/grand-total/amount-due values, excludes subtotal/tax/discount/prior-balance lines from the payable total, and returns partial fields instead of requiring payment-success wording. Invoice payment status stays `unpaid` or `unknown` until reviewed. `csv-parse` handles quoted values, commas in descriptions, common delimiters, BOMs, and Windows-1252 fallback. Ambiguous CSV mappings are exposed for user correction before import. OCR does not return uncalibrated confidence scores.
+
+## Notes and limitations
+
+- The API’s auth token is stored in browser local storage by the existing client.
+- OCR performance depends on server CPU and the English Tesseract model. The parser targets English-language documents and common UPI/bill layouts; unclear scans and unusual layouts need manual correction. The UI preview is the confirmation step before saving or importing.
+- CSV dates in ambiguous numeric formats are interpreted day-first (common Indian bank statement format); check the preview before import. The importer is capped at 500 transactions per batch.
+- Month-to-date totals use the server’s local calendar. Safe-to-spend is a planning estimate based on profile income, fixed bills, recorded monthly expenses, and days remaining; it is not investment advice.
+- Google OAuth needs valid client credentials and a callback URL registered in Google Cloud. Without those values, password auth remains available and the Google button returns a configuration message.
+
+## Build check
+
+```bash
+cd client
+npm run build
 ```
-
-Use `type: "withdrawal"` to remove money. Amounts are whole rupees from ₹1 to ₹10,000,000, and a withdrawal cannot exceed the recorded savings balance. Transaction history is stored per authenticated user in MongoDB.
-
-### `POST /api/profile` body
-
-```json
-{
-  "name": "Aanya Sharma",
-  "email": "aanya@college.edu",
-  "allowance": 8000,
-  "stipend": 2000,
-  "fixedBills": 4500,
-  "savingsGoal": 1000
-}
-```
-
-All amount fields are non-negative numbers in Indian rupees. `stipend` can be zero. A successful request returns the saved profile and its creation/update timestamps. If the same email is submitted again, the existing profile is updated.
-
-## Notes
-
-- The app uses React and Vite in `client/`, and Express, Mongoose, and dotenv in `server/`.
-- MongoDB stores one profile per email address. The server creates the collection and indexes when it first connects.
-- The form uses rupees and currently provides only a simple profile setup. Expense tracking, forecasting, savings rules, and investment simulations are future features.
-- This is a learning starter, not a production financial service. It does not include authentication or investment advice.

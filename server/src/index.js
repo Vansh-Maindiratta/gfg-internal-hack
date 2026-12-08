@@ -9,6 +9,8 @@ import { SavingsTransaction } from './models/SavingsTransaction.js'
 import { configurePassport } from './config/passport.js'
 import { requireAuth } from './middleware/auth.js'
 import authRoutes, { getSafeClientUrl } from './routes/auth.js'
+import transactionRoutes from './routes/transactions.js'
+import { dashboardSummary } from './controllers/transaction.controller.js'
 
 export function createApp() {
   const app = express()
@@ -18,7 +20,7 @@ export function createApp() {
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization']
   }))
-  app.use(express.json())
+  app.use(express.json({ limit: '2mb' }))
 
   configurePassport(passport)
   app.use(passport.initialize())
@@ -28,6 +30,8 @@ export function createApp() {
   })
 
   app.use('/api/auth', authRoutes)
+  app.use('/api/transactions', transactionRoutes)
+  app.get('/api/dashboard/summary', requireAuth, dashboardSummary)
 
   app.get('/api/profile', requireAuth, async (request, response) => {
     try {
@@ -55,7 +59,8 @@ export function createApp() {
           allowance,
           stipend,
           fixedBills,
-          savingsGoal
+          savingsGoal,
+          openingBalance: Number(request.body.openingBalance || 0)
         },
         { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true }
       )
@@ -68,7 +73,7 @@ export function createApp() {
     }
   })
 
-  app.get('/api/transactions', requireAuth, async (request, response) => {
+  app.get('/api/savings', requireAuth, async (request, response) => {
     try {
       const transactions = await SavingsTransaction.find({ userId: request.user.id })
         .sort({ createdAt: -1 }).limit(100)
@@ -86,7 +91,7 @@ export function createApp() {
     }
   })
 
-  app.post('/api/transactions', requireAuth, async (request, response) => {
+  app.post('/api/savings', requireAuth, async (request, response) => {
     try {
       const type = String(request.body.type || '')
       const amount = Number(request.body.amount)
@@ -119,6 +124,12 @@ export function createApp() {
   })
 
   app.use((_request, response) => response.status(404).json({ message: 'Route not found.' }))
+
+  app.use((error, _request, response, _next) => {
+    const status = error.status || (error.code === 'LIMIT_FILE_SIZE' ? 413 : error instanceof mongoose.Error.ValidationError || error.name === 'MulterError' ? 400 : 500)
+    if (status >= 500) console.error('Request failed:', error.message)
+    response.status(status).json({ message: status >= 500 ? 'The request could not be completed.' : (error.code === 'LIMIT_FILE_SIZE' ? 'Uploaded file exceeds the 10 MB limit.' : error.message) })
+  })
 
   return app
 }

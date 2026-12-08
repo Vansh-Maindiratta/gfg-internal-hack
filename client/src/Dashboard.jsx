@@ -1,6 +1,23 @@
-function Dashboard({ user, form, hasProfile, onEditProfile }) {
+import { useEffect, useState } from 'react'
+import { dashboardApi } from './api.js'
+
+const money = value => `₹${Number(value || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
+
+function Dashboard({ user, form, hasProfile, onEditProfile, token, onSessionExpired, onTransactions }) {
+  const [summary, setSummary] = useState(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let cancelled = false
+    dashboardApi.summary(token).then(async response => {
+      const result = await response.json()
+      if (response.status === 401) return onSessionExpired(result.message)
+      if (!response.ok) throw new Error(result.message || 'Could not load your financial summary.')
+      if (!cancelled) setSummary(result)
+    }).catch(reason => { if (!cancelled) setError(reason.message) })
+    return () => { cancelled = true }
+  }, [token])
   const monthlyIncome = Number(form.allowance || 0) + Number(form.stipend || 0)
-  const availableAfterBills = monthlyIncome - Number(form.fixedBills || 0)
+  const availableAfterBills = summary?.monthlyBudgetRemaining ?? monthlyIncome - Number(form.fixedBills || 0)
 
   return (
     <main className="dashboard" id="dashboard">
@@ -23,20 +40,28 @@ function Dashboard({ user, form, hasProfile, onEditProfile }) {
       <section className="dashboard-cards" aria-label="Monthly overview">
         <article className="dashboard-card">
           <span>MONTHLY INCOME</span>
-          <strong>₹{monthlyIncome.toLocaleString('en-IN')}</strong>
-          <small>Allowance + stipend</small>
+          <strong>{money(summary ? summary.monthlyIncome : monthlyIncome)}</strong>
+          <small>Recorded this month</small>
         </article>
         <article className="dashboard-card">
-          <span>FIXED BILLS</span>
-          <strong>₹{Number(form.fixedBills || 0).toLocaleString('en-IN')}</strong>
-          <small>Regular monthly costs</small>
+          <span>MONTHLY EXPENSES</span>
+          <strong>{money(summary?.monthlyExpenses)}</strong>
+          <small>Recorded this month</small>
         </article>
         <article className="dashboard-card highlight">
-          <span>AFTER FIXED BILLS</span>
-          <strong>₹{availableAfterBills.toLocaleString('en-IN')}</strong>
-          <small>Before savings and day to day spending</small>
+          <span>AVAILABLE BALANCE</span>
+          <strong>{money(summary?.currentBalance)}</strong>
+          <small>{money(availableAfterBills)} left in this month’s plan</small>
         </article>
       </section>
+
+      <section className="dashboard-cards secondary-cards" aria-label="Spending plan">
+        <article className="dashboard-card"><span>DAILY SAFE TO SPEND</span><strong>{money(summary?.dailySafeToSpend)}</strong><small>Based on plan and days left in month</small></article>
+        <article className="dashboard-card"><span>SPENDING CATEGORIES</span><strong>{summary?.categorySpending?.length || 0}</strong><small>{summary?.categorySpending?.map(item => `${item.category} ${money(item.amount)}`).join(' · ') || 'No expenses recorded'}</small></article>
+        <article className="dashboard-card"><span>OPENING BALANCE</span><strong>{money(summary?.openingBalance)}</strong><small>Configured in your profile</small></article>
+      </section>
+
+      {error && <p className="status" role="status">{error}</p>}
 
       <section className="dashboard-plan" id="monthly-plan">
         <div>
@@ -47,6 +72,7 @@ function Dashboard({ user, form, hasProfile, onEditProfile }) {
             : 'Add your monthly income, bills, and savings goal to see a useful snapshot here.'}</p>
         </div>
         <button type="button" onClick={onEditProfile}>{hasProfile ? 'Update plan' : 'Build my plan'} <span>↗</span></button>
+        <button type="button" onClick={onTransactions}>Add transaction <span>↗</span></button>
       </section>
     </main>
   )

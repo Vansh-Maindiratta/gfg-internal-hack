@@ -5,6 +5,7 @@ import mongoose from 'mongoose'
 import passport from 'passport'
 import { fileURLToPath } from 'node:url'
 import { Profile } from './models/Profile.js'
+import { SavingsTransaction } from './models/SavingsTransaction.js'
 import { configurePassport } from './config/passport.js'
 import { requireAuth } from './middleware/auth.js'
 import authRoutes, { getSafeClientUrl } from './routes/auth.js'
@@ -64,6 +65,56 @@ export function createApp() {
         return response.status(400).json({ message: 'Check the profile details and enter valid values.' })
       }
       return response.status(500).json({ message: 'Could not save the profile.' })
+    }
+  })
+
+  app.get('/api/transactions', requireAuth, async (request, response) => {
+    try {
+      const transactions = await SavingsTransaction.find({ userId: request.user.id })
+        .sort({ createdAt: -1 }).limit(100)
+      const [totals] = await SavingsTransaction.aggregate([
+        { $match: { userId: new mongoose.Types.ObjectId(request.user.id) } },
+        { $group: {
+          _id: null,
+          deposits: { $sum: { $cond: [{ $eq: ['$type', 'deposit'] }, '$amount', 0] } },
+          withdrawals: { $sum: { $cond: [{ $eq: ['$type', 'withdrawal'] }, '$amount', 0] } }
+        } }
+      ])
+      return response.json({ balance: Math.max(0, (totals?.deposits || 0) - (totals?.withdrawals || 0)), transactions })
+    } catch {
+      return response.status(500).json({ message: 'Could not load your savings transactions.' })
+    }
+  })
+
+  app.post('/api/transactions', requireAuth, async (request, response) => {
+    try {
+      const type = String(request.body.type || '')
+      const amount = Number(request.body.amount)
+      const note = String(request.body.note || '').trim()
+      if (!['deposit', 'withdrawal'].includes(type) || !Number.isFinite(amount) || amount < 1 || amount > 10000000 || !Number.isInteger(amount)) {
+        return response.status(400).json({ message: 'Choose add or remove and enter a whole rupee amount from ₹1 to ₹10,000,000.' })
+      }
+      if (note.length > 120) return response.status(400).json({ message: 'Notes must be 120 characters or fewer.' })
+
+      const [totals] = await SavingsTransaction.aggregate([
+        { $match: { userId: new mongoose.Types.ObjectId(request.user.id) } },
+        { $group: {
+          _id: null,
+          deposits: { $sum: { $cond: [{ $eq: ['$type', 'deposit'] }, '$amount', 0] } },
+          withdrawals: { $sum: { $cond: [{ $eq: ['$type', 'withdrawal'] }, '$amount', 0] } }
+        } }
+      ])
+      const balance = (totals?.deposits || 0) - (totals?.withdrawals || 0)
+      if (type === 'withdrawal' && amount > balance) {
+        return response.status(400).json({ message: 'There is not enough money in savings for that withdrawal.' })
+      }
+      const transaction = await SavingsTransaction.create({ userId: request.user.id, type, amount, note })
+      return response.status(201).json({ transaction, balance: balance + (type === 'deposit' ? amount : -amount) })
+    } catch (error) {
+      if (error.name === 'ValidationError' || error.name === 'CastError') {
+        return response.status(400).json({ message: 'Check the transaction details and try again.' })
+      }
+      return response.status(500).json({ message: 'Could not save your transaction.' })
     }
   })
 

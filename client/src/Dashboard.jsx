@@ -5,16 +5,15 @@ function Dashboard({ user, form, hasProfile, onEditProfile }) {
   return (
     <main className="dashboard" id="dashboard">
       <nav className="dashboard-nav" aria-label="Dashboard navigation">
-        <a className="dashboard-nav-link active" href="#dashboard">Overview</a>
+        {/* <a className="dashboard-nav-link active" href="#dashboard">Overview</a>
         <a className="dashboard-nav-link" href="#monthly-plan">Monthly plan</a>
         <button className="dashboard-nav-action" type="button" onClick={onEditProfile}>
           {hasProfile ? 'Edit my plan' : 'Set up my plan'} <span>↗</span>
-        </button>
+        </button> */}
       </nav>
 
       <section className="dashboard-welcome">
         <div>
-          <div className="eyebrow"><span /> YOUR SPROUT DASHBOARD</div>
           <h1>Welcome{user.name ? `, ${user.name.split(' ')[0]}` : ' back'}.</h1>
           <p>{hasProfile ? 'Here’s a clear view of your money this month.' : 'Your account is ready. Set up a monthly plan to get started.'}</p>
         </div>

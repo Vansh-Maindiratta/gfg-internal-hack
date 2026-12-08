@@ -1,6 +1,7 @@
 import AuthPanel from './AuthPanel.jsx'
 import { authApi, profileApi } from './api.js'
 import Dashboard from './Dashboard.jsx'
+import Transactions from './Transactions.jsx'
 import { useEffect, useState } from 'react'
 
 const TOKEN_STORAGE_KEY = 'sprout_auth_token'
@@ -21,6 +22,7 @@ function App() {
   const [checkingSession, setCheckingSession] = useState(() => Boolean(localStorage.getItem(TOKEN_STORAGE_KEY)))
   const [showProfileEditor, setShowProfileEditor] = useState(false)
   const [hasProfile, setHasProfile] = useState(false)
+  const [currentPage, setCurrentPage] = useState(() => window.location.pathname === '/transactions' ? 'transactions' : 'dashboard')
 
   const [authMode, setAuthMode] = useState('login')
   const [authForm, setAuthForm] = useState(initialAuthForm)
@@ -30,6 +32,20 @@ function App() {
   const [form, setForm] = useState(initialForm)
   const [status, setStatus] = useState('')
   const [loading, setLoading] = useState(false)
+
+  useEffect(() => {
+    const syncPage = () => setCurrentPage(window.location.pathname === '/transactions' ? 'transactions' : 'dashboard')
+    window.addEventListener('popstate', syncPage)
+    return () => window.removeEventListener('popstate', syncPage)
+  }, [])
+
+  function navigate(page) {
+    const path = page === 'transactions' ? '/transactions' : '/'
+    if (window.location.pathname !== path) window.history.pushState({}, '', path)
+    setCurrentPage(page)
+    setShowProfileEditor(false)
+    window.scrollTo(0, 0)
+  }
 
   useEffect(() => {
     const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''))
@@ -178,6 +194,7 @@ function App() {
     setForm(initialForm)
     setStatus('')
     setAuthStatus('')
+    navigate('dashboard')
   }
 
   function update(event) {
@@ -218,18 +235,21 @@ function App() {
 
   return <main className="page">
     <header className="topbar">
-      <a className="brand" href="#home"><span className="brand-mark">s</span> sprout</a>
+      <a className="brand" href="#home"><span className="brand-mark">s</span> Sprout</a>
       <span className="top-note">A little more in control.</span>
-      {user ? (
-        <div className="topbar-actions">
-          <span className="step-tag"><span className="step-dot" /> {user.name.toUpperCase()}</span>
-          <button type="button" className="logout-btn" onClick={signOut}>Sign out</button>
-        </div>
-      ) : (
+      {!user && (
         <span className="step-tag"><span className="step-dot" /> {checkingSession ? 'CHECKING SESSION' : 'SIGN IN TO CONTINUE'}</span>
       )}
     </header>
-    {user && !showProfileEditor ? (
+    {user && <nav className="account-nav" aria-label="Account navigation">
+      <span className="account-name"><span className="step-dot" /> {user.name}</span>
+      <button type="button" className={`account-nav-link ${currentPage === 'dashboard' ? 'active' : ''}`} onClick={() => navigate('dashboard')}>Overview</button>
+      <button type="button" className={`account-nav-link ${currentPage === 'transactions' ? 'active' : ''}`} onClick={() => navigate('transactions')}>Transactions</button>
+      <button type="button" className="logout-btn" onClick={signOut}>Sign out</button>
+    </nav>}
+    {user && currentPage === 'transactions' ? (
+      <Transactions token={token} onBack={() => navigate('dashboard')} onSessionExpired={message => { localStorage.removeItem(TOKEN_STORAGE_KEY); setToken(''); setUser(null); setAuthStatus(message) }} />
+    ) : user && !showProfileEditor ? (
       <Dashboard
         user={user}
         form={form}

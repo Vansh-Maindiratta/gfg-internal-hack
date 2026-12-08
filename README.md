@@ -67,6 +67,20 @@ The API is a separate Express app in `server/`; deploy it separately and set the
 | --- | --- | --- |
 | `GET` | `/api/health` | Reports that the API is running and whether MongoDB is connected. |
 | `POST` | `/api/profile` | Creates or updates a student profile using the email address as its identifier. |
+| `GET` | `/api/transactions` | Returns the signed-in user's savings balance and latest 100 transactions. Requires a bearer token. |
+| `POST` | `/api/transactions` | Adds or removes money from the signed-in user's savings. Requires a bearer token. |
+
+### `POST /api/transactions` body
+
+```json
+{
+  "type": "deposit",
+  "amount": 500,
+  "note": "Monthly savings"
+}
+```
+
+Use `type: "withdrawal"` to remove money. Amounts are whole rupees from ₹1 to ₹10,000,000, and a withdrawal cannot exceed the recorded savings balance. Transaction history is stored per authenticated user in MongoDB.
 
 ### `POST /api/profile` body
 

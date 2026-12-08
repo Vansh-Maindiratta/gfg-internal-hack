@@ -2,6 +2,7 @@ import AuthPanel from './AuthPanel.jsx'
 import { authApi, profileApi } from './api.js'
 import Dashboard from './Dashboard.jsx'
 import Transactions from './Transactions.jsx'
+import CashFlow from './CashFlow.jsx'
 import { useEffect, useState } from 'react'
 
 const TOKEN_STORAGE_KEY = 'sprout_auth_token'
@@ -23,7 +24,7 @@ function App() {
   const [checkingSession, setCheckingSession] = useState(() => Boolean(localStorage.getItem(TOKEN_STORAGE_KEY)))
   const [showProfileEditor, setShowProfileEditor] = useState(false)
   const [hasProfile, setHasProfile] = useState(false)
-  const [currentPage, setCurrentPage] = useState(() => window.location.pathname === '/transactions' ? 'transactions' : 'dashboard')
+  const [currentPage, setCurrentPage] = useState(() => window.location.pathname === '/transactions' ? 'transactions' : window.location.pathname === '/cash-flow' ? 'cash-flow' : 'dashboard')
 
   const [authMode, setAuthMode] = useState('login')
   const [authForm, setAuthForm] = useState(initialAuthForm)
@@ -35,13 +36,13 @@ function App() {
   const [loading, setLoading] = useState(false)
 
   useEffect(() => {
-    const syncPage = () => setCurrentPage(window.location.pathname === '/transactions' ? 'transactions' : 'dashboard')
+    const syncPage = () => setCurrentPage(window.location.pathname === '/transactions' ? 'transactions' : window.location.pathname === '/cash-flow' ? 'cash-flow' : 'dashboard')
     window.addEventListener('popstate', syncPage)
     return () => window.removeEventListener('popstate', syncPage)
   }, [])
 
   function navigate(page) {
-    const path = page === 'transactions' ? '/transactions' : '/'
+    const path = page === 'transactions' ? '/transactions' : page === 'cash-flow' ? '/cash-flow' : '/'
     if (window.location.pathname !== path) window.history.pushState({}, '', path)
     setCurrentPage(page)
     setShowProfileEditor(false)
@@ -248,10 +249,13 @@ function App() {
       <span className="account-name"><span className="step-dot" /> {user.name}</span>
       <button type="button" className={`account-nav-link ${currentPage === 'dashboard' ? 'active' : ''}`} onClick={() => navigate('dashboard')}>Overview</button>
       <button type="button" className={`account-nav-link ${currentPage === 'transactions' ? 'active' : ''}`} onClick={() => navigate('transactions')}>Transactions</button>
+      <button type="button" className={`account-nav-link ${currentPage === 'cash-flow' ? 'active' : ''}`} onClick={() => navigate('cash-flow')}>Cash flow</button>
       <button type="button" className="logout-btn" onClick={signOut}>Sign out</button>
     </nav>}
     {user && currentPage === 'transactions' ? (
       <Transactions token={token} onBack={() => navigate('dashboard')} onSessionExpired={message => { localStorage.removeItem(TOKEN_STORAGE_KEY); setToken(''); setUser(null); setAuthStatus(message) }} />
+    ) : user && currentPage === 'cash-flow' ? (
+      <CashFlow token={token} onTransactions={() => navigate('transactions')} onSessionExpired={message => { localStorage.removeItem(TOKEN_STORAGE_KEY); setToken(''); setUser(null); setAuthStatus(message) }} />
     ) : user && !showProfileEditor ? (
       <Dashboard
         user={user}

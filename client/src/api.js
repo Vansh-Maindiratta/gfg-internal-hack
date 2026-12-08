@@ -56,6 +56,7 @@ export const transactionApi = {
 }
 
 export const dashboardApi = { summary: token => fetch(`${API_URL}/api/dashboard/summary`, { headers: { Authorization: `Bearer ${token}` } }) }
+export const cashFlowApi = { get: token => fetch(`${API_URL}/api/finance/cash-flow`, { headers: { Authorization: `Bearer ${token}` } }) }
 
 export const savingsApi = {
   list: token => fetch(`${API_URL}/api/savings`, { headers: { Authorization: `Bearer ${token}` } }),

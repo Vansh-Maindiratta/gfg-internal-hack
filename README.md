@@ -14,7 +14,7 @@ server/src/
   models/         User, Profile, SavingsTransaction, Transaction
   repositories/   Ledger database queries
   routes/         Auth and transaction endpoints
-  services/       Ledger rules, OCR, PDF extraction, document parsing, and CSV parsing
+  services/       Ledger rules, OCR, PDF extraction, document parsing, CSV parsing, and cash-flow forecasts
   index.js        Express app, profile and legacy savings endpoints
 ```
 
@@ -88,6 +88,9 @@ All routes require `Authorization: Bearer <token>`.
 - `POST /api/transactions/csv/duplicates` — JSON `{ "transactions": [...] }`; returns per-row likely duplicate candidates based on reference, or matching user/date/type/amount and merchant. Heuristic matches are warnings, not silently discarded.
 - `POST /api/transactions/csv/import` — JSON `{ "transactions": [...] }`, up to 500 selected rows. Each row passes through the same transaction service and validation as manual entry. Response includes per-row successes and failures.
 - `GET /api/dashboard/summary` — authenticated lifetime and current-month totals, current balance, monthly budget remainder, daily safe-to-spend estimate, and category spending.
+- `GET /api/finance/cash-flow` — authenticated current balance, month totals/net cash flow, daily safe-to-spend and today's spend, forecast, runway, health indicator, and actual/projected chart series.
+
+The cash-flow endpoint uses the authenticated user's paid ledger (and legacy ledger rows with no payment-status field). The balance is opening balance plus all-time paid income less all-time paid expenses; monthly net cash flow is reported separately. A seven-day history window is required before showing spending forecasts. Forecast spending is the average daily expense over the observed portion of the last 30 days. The current profile's fixed bills are reserved, less paid current-month Housing, Education, and Health expenses to reduce double counting. No scheduled-income or scheduled-expense model exists, so confirmed upcoming income is zero and no unrecorded future values are assumed. The page shows two graphs: actual balance history with a 30-day projected balance line, and grouped daily income/expense bars with an average-expense reference line. These outputs are estimates, not guarantees.
 
 Uploads are held in memory only and discarded after processing. Tesseract.js performs English image OCR and OCR of rendered scanned PDF pages. PDF.js extracts embedded PDF text first, handles up to 12 pages, and uses `@napi-rs/canvas` to render pages only when the text layer is empty. The structured document parser classifies UPI receipts, bills, and other financial documents; it prioritizes labelled paid/grand-total/amount-due values, excludes subtotal/tax/discount/prior-balance lines from the payable total, and returns partial fields instead of requiring payment-success wording. Invoice payment status stays `unpaid` or `unknown` until reviewed. `csv-parse` handles quoted values, commas in descriptions, common delimiters, BOMs, and Windows-1252 fallback. Ambiguous CSV mappings are exposed for user correction before import. OCR does not return uncalibrated confidence scores.
 

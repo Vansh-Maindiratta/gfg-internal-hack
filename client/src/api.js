@@ -37,12 +37,27 @@ export const profileApi = {
 }
 
 export const transactionApi = {
-  list: (token) => fetch(`${API_URL}/api/transactions`, {
+  list: (token, query = {}) => fetch(`${API_URL}/api/transactions?${new URLSearchParams(query)}`, {
     headers: { Authorization: `Bearer ${token}` }
   }),
   create: (token, transaction) => fetch(`${API_URL}/api/transactions`, {
     method: 'POST',
     headers: { ...JSON_HEADERS, Authorization: `Bearer ${token}` },
     body: JSON.stringify(transaction)
-  })
+  }),
+  update: (token, id, transaction) => fetch(`${API_URL}/api/transactions/${id}`, {
+    method: 'PATCH', headers: { ...JSON_HEADERS, Authorization: `Bearer ${token}` }, body: JSON.stringify(transaction)
+  }),
+  remove: (token, id) => fetch(`${API_URL}/api/transactions/${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } }),
+  extract: (token, file) => { const body = new FormData(); body.append('file', file); return fetch(`${API_URL}/api/transactions/extract`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body }) },
+  previewCsv: (token, file) => { const body = new FormData(); body.append('file', file); return fetch(`${API_URL}/api/transactions/csv/preview`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body }) },
+  csvDuplicates: (token, transactions) => fetch(`${API_URL}/api/transactions/csv/duplicates`, { method: 'POST', headers: { ...JSON_HEADERS, Authorization: `Bearer ${token}` }, body: JSON.stringify({ transactions }) }),
+  csvImport: (token, transactions) => fetch(`${API_URL}/api/transactions/csv/import`, { method: 'POST', headers: { ...JSON_HEADERS, Authorization: `Bearer ${token}` }, body: JSON.stringify({ transactions }) })
+}
+
+export const dashboardApi = { summary: token => fetch(`${API_URL}/api/dashboard/summary`, { headers: { Authorization: `Bearer ${token}` } }) }
+
+export const savingsApi = {
+  list: token => fetch(`${API_URL}/api/savings`, { headers: { Authorization: `Bearer ${token}` } }),
+  create: (token, entry) => fetch(`${API_URL}/api/savings`, { method: 'POST', headers: { ...JSON_HEADERS, Authorization: `Bearer ${token}` }, body: JSON.stringify(entry) })
 }

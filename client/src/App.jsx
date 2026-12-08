@@ -6,14 +6,15 @@ import { useEffect, useState } from 'react'
 
 const TOKEN_STORAGE_KEY = 'sprout_auth_token'
 
-const initialForm = { name: '', email: '', allowance: '', stipend: '', fixedBills: '', savingsGoal: '' }
+const initialForm = { name: '', email: '', allowance: '', stipend: '', fixedBills: '', savingsGoal: '', openingBalance: '' }
 const initialAuthForm = { name: '', email: '', password: '' }
 
 const fields = [
   { name: 'allowance', label: 'Monthly allowance', hint: 'Pocket money from home', icon: '↗' },
   { name: 'stipend', label: 'Monthly stipend', hint: 'Part-time work or scholarship', icon: '✳' },
   { name: 'fixedBills', label: 'Fixed monthly bills', hint: 'Hostel, mess, subscriptions', icon: '⌂' },
-  { name: 'savingsGoal', label: 'Monthly savings goal', hint: 'A little goes a long way', icon: '◎' }
+  { name: 'savingsGoal', label: 'Monthly savings goal', hint: 'A little goes a long way', icon: '◎' },
+  { name: 'openingBalance', label: 'Opening balance', hint: 'Money already available', icon: '₹' }
 ]
 
 function App() {
@@ -102,7 +103,8 @@ function App() {
               allowance: String(profileResult.profile.allowance ?? ''),
               stipend: String(profileResult.profile.stipend ?? ''),
               fixedBills: String(profileResult.profile.fixedBills ?? ''),
-              savingsGoal: String(profileResult.profile.savingsGoal ?? '')
+              savingsGoal: String(profileResult.profile.savingsGoal ?? ''),
+              openingBalance: String(profileResult.profile.openingBalance ?? '0')
             })
           } else {
             setHasProfile(false)
@@ -212,7 +214,8 @@ function App() {
         allowance: Number(form.allowance),
         stipend: Number(form.stipend || 0),
         fixedBills: Number(form.fixedBills),
-        savingsGoal: Number(form.savingsGoal)
+        savingsGoal: Number(form.savingsGoal),
+        openingBalance: Number(form.openingBalance || 0)
       })
       const result = await response.json()
       if (response.status === 401) {
@@ -255,6 +258,9 @@ function App() {
         form={form}
         hasProfile={hasProfile}
         onEditProfile={() => setShowProfileEditor(true)}
+        token={token}
+        onSessionExpired={message => { localStorage.removeItem(TOKEN_STORAGE_KEY); setToken(''); setUser(null); setAuthStatus(message) }}
+        onTransactions={() => navigate('transactions')}
       />
     ) : (
     <section className="layout" id="home">

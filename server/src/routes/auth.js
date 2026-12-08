@@ -51,7 +51,8 @@ router.post('/register', async (request, response) => {
       name,
       email,
       passwordHash,
-      authProvider: 'local'
+      authProvider: 'local',
+      providers: [{ provider: 'local' }]
     })
 
     const token = signAuthToken(user)
@@ -81,7 +82,7 @@ router.post('/login', async (request, response) => {
       return response.status(401).json({ message: 'Invalid email or password.' })
     }
 
-    if (user.authProvider === 'google' && !user.passwordHash) {
+    if (!user.passwordHash) {
       return response.status(400).json({ message: 'This account uses Google Sign-In. Please click "Continue with Google".' })
     }
 

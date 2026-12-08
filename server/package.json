@@ -3,18 +3,25 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
+  "engines": { "node": ">=22.13.0" },
   "scripts": {
     "start": "node src/index.js",
-    "dev": "node --watch src/index.js"
+    "dev": "node --watch src/index.js",
+    "test": "node --test"
   },
   "dependencies": {
+    "@napi-rs/canvas": "^1.2.1",
     "bcryptjs": "^3.0.3",
     "cors": "latest",
+    "csv-parse": "^7.0.3",
     "dotenv": "latest",
     "express": "latest",
     "jsonwebtoken": "^9.0.3",
     "mongoose": "latest",
+    "multer": "^2.5.0",
     "passport": "^0.7.0",
-    "passport-google-oauth20": "^2.0.0"
+    "passport-google-oauth20": "^2.0.0",
+    "pdfjs-dist": "6.5.438",
+    "tesseract.js": "^7.0.0"
   }
 }

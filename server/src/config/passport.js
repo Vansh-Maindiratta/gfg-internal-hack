@@ -38,8 +38,11 @@ export function configurePassport(passport) {
           let user = await User.findOne({ googleId: profile.id })
           if (user) {
             const nextAvatar = profile.photos?.[0]?.value || user.avatar || ''
-            if (nextAvatar !== user.avatar) {
+            const needsProviderUpgrade = !user.providers?.some(item => item.provider === 'google')
+            if (nextAvatar !== user.avatar || needsProviderUpgrade) {
               user.avatar = nextAvatar
+              user.emailVerified = true
+              if (needsProviderUpgrade) user.providers = [...(user.providers || []), { provider: 'google', providerId: profile.id }]
               await user.save()
             }
             return done(null, user)
@@ -47,14 +50,16 @@ export function configurePassport(passport) {
 
           const existingByEmail = await User.findOne({ email })
           if (existingByEmail) {
-            if (existingByEmail.authProvider === 'local' || !existingByEmail.googleId) {
-              return done(null, false, {
-                message: 'An account with this email already exists using password login. Please sign in with your email and password.'
-              })
-            }
-            return done(null, false, {
-              message: 'This email is already associated with another Google account.'
-            })
+            if (existingByEmail.googleId && existingByEmail.googleId !== profile.id) return done(null, false, { message: 'This email is already associated with another Google account.' })
+            existingByEmail.googleId = profile.id
+            existingByEmail.emailVerified = true
+            existingByEmail.avatar = profile.photos?.[0]?.value || existingByEmail.avatar || ''
+            const providers = existingByEmail.providers || []
+            if (existingByEmail.passwordHash && !providers.some(item => item.provider === 'local')) providers.push({ provider: 'local' })
+            if (!providers.some(item => item.provider === 'google')) providers.push({ provider: 'google', providerId: profile.id })
+            existingByEmail.providers = providers
+            await existingByEmail.save()
+            return done(null, existingByEmail)
           }
 
           const displayName = (profile.displayName || email.split('@')[0] || 'Student').trim()
@@ -64,6 +69,8 @@ export function configurePassport(passport) {
             name: safeName,
             email,
             googleId: profile.id,
+            emailVerified: true,
+            providers: [{ provider: 'google', providerId: profile.id }],
             avatar: profile.photos?.[0]?.value || '',
             authProvider: 'google'
           })

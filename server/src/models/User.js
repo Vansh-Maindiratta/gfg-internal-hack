@@ -5,6 +5,11 @@ const userSchema = new mongoose.Schema({
   email: { type: String, required: true, trim: true, lowercase: true, maxlength: 120 },
   passwordHash: { type: String, select: false },
   googleId: { type: String },
+  providers: [{
+    provider: { type: String, enum: ['local', 'google'], required: true },
+    providerId: { type: String, default: '' }
+  }],
+  emailVerified: { type: Boolean, default: false },
   avatar: { type: String, default: '' },
   authProvider: { type: String, enum: ['local', 'google'], default: 'local', required: true }
 }, { timestamps: true })
@@ -19,6 +24,7 @@ export function formatUser(user) {
     email: user.email,
     avatar: user.avatar || '',
     authProvider: user.authProvider,
+    providers: user.providers?.length ? user.providers.map(({ provider }) => provider) : [user.authProvider],
     createdAt: user.createdAt
   }
 }

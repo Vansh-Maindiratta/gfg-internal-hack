@@ -21,5 +21,5 @@ export const checkImportDuplicates = handle(async (req, res) => {
 })
 
 export const importTransactions = handle(async (req, res) => {
-  res.status(200).json(await transactionService.createMany(req.user.id, req.body.transactions))
+  res.status(200).json(await transactionService.createMany(req.user.id, req.body.transactions, req.user.email))
 })

@@ -1,6 +1,8 @@
 import mongoose from 'mongoose'
 import { transactionRepository as repository } from '../repositories/transaction.repository.js'
 import { Profile } from '../models/Profile.js'
+import { SavingsTransaction } from '../models/SavingsTransaction.js'
+import { microSavingsService } from './micro-savings.service.js'
 
 const allowedCategories = ['Food', 'Transport', 'Housing', 'Education', 'Shopping', 'Health', 'Entertainment', 'Savings', 'Salary', 'Allowance', 'Other']
 const roundMoney = value => Math.round(value * 100)
@@ -30,7 +32,8 @@ function normalize(input, partial = false) {
     } else if (!partial) data[key] = ''
   }
   if (input.transactionDate !== undefined) {
-    const date = new Date(input.transactionDate)
+    const dateInput = String(input.transactionDate)
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(dateInput) ? new Date(`${dateInput}T12:00:00.000Z`) : new Date(dateInput)
     if (!Number.isFinite(date.getTime()) || date.getTime() > Date.now() + 86400000) throw Object.assign(new Error('Enter a valid transaction date.'), { status: 400 })
     data.transactionDate = date
   } else if (!partial) data.transactionDate = new Date()
@@ -74,24 +77,38 @@ export const transactionService = {
     if (!transaction) throw Object.assign(new Error('Transaction not found.'), { status: 404 })
     return present(transaction.toObject())
   },
-  async create(userId, input) {
+  async create(userId, input, email = null) {
     const data = normalize(input)
     data.userId = userId
-    try { return present((await repository.create(data)).toObject()) }
+    try {
+      const transaction = (await repository.create(data)).toObject()
+      let microSavings = null
+      try { microSavings = await microSavingsService.onTransactionCreated(userId, email, transaction) }
+      catch (error) { console.error('Micro-savings processing failed:', error.message); microSavings = { warning: 'Transaction saved, but automatic savings could not be processed.' } }
+      return { ...present(transaction), ...(microSavings ? { microSavings } : {}) }
+    }
     catch (error) { if (error.code === 11000) throw Object.assign(new Error('This transaction reference already exists.'), { status: 409 }); throw error }
   },
-  async update(userId, id, input) {
+  async update(userId, id, input, email = null) {
     if (!mongoose.isValidObjectId(id)) throw Object.assign(new Error('Transaction not found.'), { status: 404 })
     const transaction = await repository.find({ userId }, id)
     if (!transaction) throw Object.assign(new Error('Transaction not found.'), { status: 404 })
-    try { return present((await repository.update(transaction, normalize(input, true))).toObject()) }
+    const previous = transaction.toObject()
+    try {
+      const updated = (await repository.update(transaction, normalize(input, true))).toObject()
+      const microSavings = await microSavingsService.reconcileExpense(userId, email, updated, previous)
+      return { ...present(updated), ...(microSavings ? { microSavings } : {}) }
+    }
     catch (error) { if (error.code === 11000) throw Object.assign(new Error('This transaction reference already exists.'), { status: 409 }); throw error }
   },
-  async remove(userId, id) {
+  async remove(userId, id, email = null) {
     if (!mongoose.isValidObjectId(id)) throw Object.assign(new Error('Transaction not found.'), { status: 404 })
     const transaction = await repository.find({ userId }, id)
     if (!transaction) throw Object.assign(new Error('Transaction not found.'), { status: 404 })
+    const previous = transaction.toObject()
+    await microSavingsService.reconcileExpense(userId, email, { ...previous, type: 'income' }, previous)
     await repository.remove(transaction)
+    await microSavingsService.reconcileExpense(userId, email, { ...previous, type: 'income' }, previous)
   },
   async potentialDuplicates(userId, inputs) {
     if (!Array.isArray(inputs) || inputs.length > 500) throw Object.assign(new Error('Check up to 500 rows at a time.'), { status: 400 })
@@ -115,11 +132,11 @@ export const transactionService = {
     }
     return results
   },
-  async createMany(userId, inputs) {
+  async createMany(userId, inputs, email = null) {
     if (!Array.isArray(inputs) || inputs.length > 500) throw Object.assign(new Error('Import up to 500 transactions at a time.'), { status: 400 })
     const results = []
     for (let index = 0; index < inputs.length; index += 1) {
-      try { results.push({ index, success: true, transaction: await this.create(userId, { ...inputs[index], source: 'import' }) }) }
+      try { results.push({ index, success: true, transaction: await this.create(userId, { ...inputs[index], source: 'import' }, email) }) }
       catch (error) { results.push({ index, success: false, message: error.message }) }
     }
     return { results, imported: results.filter(item => item.success).length, failed: results.filter(item => !item.success).length }
@@ -128,19 +145,24 @@ export const transactionService = {
     const start = new Date(); start.setDate(1); start.setHours(0, 0, 0, 0)
     const oid = new mongoose.Types.ObjectId(userId)
     const paidFilter = { $or: [{ paymentStatus: 'paid' }, { paymentStatus: { $exists: false } }] }
-    const [totals = {}, current = {}, categories = [], profile] = await Promise.all([
+    const [totals = {}, current = {}, categories = [], profile, savings = []] = await Promise.all([
       repository.aggregate([{ $match: { userId: oid, ...paidFilter } }, { $group: { _id: '$type', total: { $sum: '$amountMinor' } } }]),
       repository.aggregate([{ $match: { userId: oid, transactionDate: { $gte: start }, ...paidFilter } }, { $group: { _id: '$type', total: { $sum: '$amountMinor' } } }]),
       repository.aggregate([{ $match: { userId: oid, type: 'expense', transactionDate: { $gte: start }, ...paidFilter } }, { $group: { _id: '$category', total: { $sum: '$amountMinor' } } }, { $sort: { total: -1 } }]),
-      Profile.findOne({ $or: [{ userId: oid }, { email }] }).lean()
+      Profile.findOne({ $or: [{ userId: oid }, { email }] }).lean(),
+      SavingsTransaction.aggregate([
+        { $match: { userId: oid } },
+        { $group: { _id: '$type', totalMinor: { $sum: { $ifNull: ['$amountMinor', { $round: [{ $multiply: ['$amount', 100] }, 0] }] } } } }
+      ])
     ])
     const totalOf = (arr, type) => (arr.find(row => row._id === type)?.total || 0) / 100
     const openingBalance = Number(profile?.openingBalance || 0)
+    const savingsBalance = ((savings.find(row => row._id === 'deposit')?.totalMinor || 0) - (savings.find(row => row._id === 'withdrawal')?.totalMinor || 0)) / 100
     const monthlyIncome = totalOf(current, 'income')
     const monthlyExpenses = totalOf(current, 'expense')
     const budgetIncome = Number(profile?.allowance || 0) + Number(profile?.stipend || 0)
     const monthlyBudgetRemaining = budgetIncome - Number(profile?.fixedBills || 0) - monthlyExpenses
     const daysRemaining = Math.max(1, new Date(new Date().getFullYear(), new Date().getMonth() + 1, 0).getDate() - new Date().getDate() + 1)
-    return { openingBalance, lifetimeIncome: totalOf(totals, 'income'), lifetimeExpenses: totalOf(totals, 'expense'), currentBalance: openingBalance + totalOf(totals, 'income') - totalOf(totals, 'expense'), monthlyIncome, monthlyExpenses, budgetIncome, monthlyBudgetRemaining, dailySafeToSpend: Math.max(0, monthlyBudgetRemaining) / daysRemaining, categorySpending: categories.map(row => ({ category: row._id, amount: row.total / 100 })) }
+    return { openingBalance, lifetimeIncome: totalOf(totals, 'income'), lifetimeExpenses: totalOf(totals, 'expense'), savingsBalance, currentBalance: openingBalance + totalOf(totals, 'income') - totalOf(totals, 'expense') - savingsBalance, monthlyIncome, monthlyExpenses, budgetIncome, monthlyBudgetRemaining, dailySafeToSpend: Math.max(0, monthlyBudgetRemaining) / daysRemaining, categorySpending: categories.map(row => ({ category: row._id, amount: row.total / 100 })) }
   }
 }

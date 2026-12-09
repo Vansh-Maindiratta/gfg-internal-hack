@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from 'react'
 import { savingsApi, transactionApi } from './api.js'
 import { mapCsvRow } from './csvMapping.js'
 
-const empty = { amount: '', type: 'expense', category: 'Food', description: '', merchant: '', transactionDate: new Date().toISOString().slice(0, 10), transactionTime: '', paymentMethod: '', transactionReference: '', paymentStatus: 'paid', notes: '' }
+const localToday = () => { const date = new Date(); return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}` }
+const empty = { amount: '', type: 'expense', category: 'Food', description: '', merchant: '', transactionDate: localToday(), transactionTime: '', paymentMethod: '', transactionReference: '', paymentStatus: 'paid', notes: '' }
 const money = value => `₹${Number(value || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
 const categories = ['Food', 'Transport', 'Housing', 'Education', 'Shopping', 'Health', 'Entertainment', 'Savings', 'Salary', 'Allowance', 'Other']
 const csvFields = ['date', 'amount', 'debit', 'credit', 'type', 'description', 'merchant', 'reference', 'category', 'paymentStatus']
@@ -116,7 +117,13 @@ function fill(data) { setForm({ ...empty, ...data, amount: String(data.amount ??
       if (response.status === 401) return onSessionExpired(result.message)
       if (!response.ok) throw new Error(result.message || 'Could not import transactions.')
       const failures = result.results.filter(item => !item.success).slice(0, 5).map(item => `Row ${selected[item.index]?.row.rowNumber}: ${item.message}`).join(' · ')
-      setCsvStatus(`${result.imported} imported · ${result.failed} need attention.${failures ? ` ${failures}` : ''}`)
+      const importedRows = result.results.filter(item => item.success)
+      const autoSaved = importedRows.filter(item => item.transaction?.microSavings?.roundUp?.outcome === 'deposited').length
+      const capSkipped = importedRows.filter(item => item.transaction?.microSavings?.roundUp?.reason === 'monthly_cap').length
+      const floorSkipped = importedRows.filter(item => item.transaction?.microSavings?.roundUp?.reason === 'cash_safety_floor').length
+      const autoSummary = autoSaved ? ` · ${autoSaved} round-up${autoSaved === 1 ? '' : 's'} saved` : ''
+      const skippedSummary = capSkipped || floorSkipped ? ` · ${capSkipped + floorSkipped} round-up${capSkipped + floorSkipped === 1 ? '' : 's'} skipped (cap ${capSkipped}, safety floor ${floorSkipped})` : ''
+      setCsvStatus(`${result.imported} imported · ${result.failed} need attention.${autoSummary}${skippedSummary}${failures ? ` ${failures}` : ''}`)
       await loadTransactions(1)
     } catch (error) { setCsvStatus(error.message) }
     finally { setCsvLoading(false) }
@@ -130,7 +137,15 @@ function fill(data) { setForm({ ...empty, ...data, amount: String(data.amount ??
       const result = response.status === 204 ? {} : await response.json()
       if (response.status === 401) return onSessionExpired(result.message)
       if (!response.ok) throw new Error(result.message || 'Could not save transaction.')
-      setForm(empty); setEditing(''); setStatus(editing ? 'Transaction updated.' : 'Transaction saved.')
+      const roundUp = result.transaction?.microSavings?.roundUp
+      const rewards = result.transaction?.microSavings?.streakRewards || []
+      let confirmation = editing ? 'Transaction updated.' : 'Transaction saved.'
+      if (roundUp?.outcome === 'deposited') confirmation += ` Automatic round-up saved ${money(roundUp.amountMinor / 100)}.`
+      else if (roundUp?.reason === 'monthly_cap') confirmation += ' Round-up skipped because the monthly cap is reached.'
+      else if (roundUp?.reason === 'cash_safety_floor') confirmation += ' Round-up skipped to preserve your cash safety floor.'
+      if (rewards.some(item => item.outcome === 'deposited')) confirmation += ' A low-spend streak reward was added to savings.'
+      else if (rewards.some(item => item.outcome === 'skipped')) confirmation += ' A streak reward was skipped because of the monthly cap or cash safety floor.'
+      setForm(empty); setEditing(''); setStatus(confirmation)
       await loadTransactions(1)
     } catch (error) { setStatus(error.message === 'Failed to fetch' ? 'Can’t reach the server.' : error.message) }
     finally { setSaving(false) }

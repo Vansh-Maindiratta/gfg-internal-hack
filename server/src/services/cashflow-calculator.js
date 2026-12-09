@@ -6,7 +6,7 @@ const toMinor = value => Math.round((Number(value) || 0) * 100)
 const toMajor = value => Number((value / 100).toFixed(2))
 const isoDate = date => date.toISOString().slice(0, 10)
 
-export function calculateCashFlow({ now = new Date(), summary, profile = {}, transactions = [] }) {
+export function calculateCashFlow({ now = new Date(), summary, profile = {}, transactions = [], savingsTransactions = [] }) {
   const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()))
   const monthDays = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 0)).getUTCDate()
   const daysRemaining = Math.max(0, monthDays - today.getUTCDate() + 1)
@@ -67,6 +67,13 @@ export function calculateCashFlow({ now = new Date(), summary, profile = {}, tra
     if (item.type === 'income') dayTotals.incomeMinor += item.amountMinor
     else dayTotals.expenseMinor += item.amountMinor
     cashFlowByDay.set(day, dayTotals)
+    netLookbackMinor += delta
+  }
+  for (const item of savingsTransactions) {
+    const day = isoDate(new Date(item.createdAt))
+    const amountMinor = item.amountMinor ?? toMinor(item.amount)
+    const delta = item.type === 'deposit' ? -amountMinor : amountMinor
+    netByDay.set(day, (netByDay.get(day) || 0) + delta)
     netLookbackMinor += delta
   }
   let historicalBalanceMinor = availableMinor - netLookbackMinor

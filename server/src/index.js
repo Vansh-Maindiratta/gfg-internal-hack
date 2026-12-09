@@ -10,6 +10,7 @@ import { configurePassport } from './config/passport.js'
 import { requireAuth } from './middleware/auth.js'
 import authRoutes, { getSafeClientUrl } from './routes/auth.js'
 import transactionRoutes from './routes/transactions.js'
+import microSavingsRoutes from './routes/micro-savings.js'
 import { dashboardSummary } from './controllers/transaction.controller.js'
 import { getCashFlow } from './controllers/cashflow.controller.js'
 
@@ -32,6 +33,7 @@ export function createApp() {
 
   app.use('/api/auth', authRoutes)
   app.use('/api/transactions', transactionRoutes)
+  app.use('/api/micro-savings', microSavingsRoutes)
   app.get('/api/dashboard/summary', requireAuth, dashboardSummary)
   app.get('/api/finance/cash-flow', requireAuth, getCashFlow)
 

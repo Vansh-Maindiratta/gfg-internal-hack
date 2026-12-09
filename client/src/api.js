@@ -55,6 +55,13 @@ export const transactionApi = {
   csvImport: (token, transactions) => fetch(`${API_URL}/api/transactions/csv/import`, { method: 'POST', headers: { ...JSON_HEADERS, Authorization: `Bearer ${token}` }, body: JSON.stringify({ transactions }) })
 }
 
+export const microSavingsApi = {
+  getRules: token => fetch(`${API_URL}/api/micro-savings/rules`, { headers: { Authorization: `Bearer ${token}` } }),
+  updateRules: (token, rules) => fetch(`${API_URL}/api/micro-savings/rules`, {
+    method: 'PUT', headers: { ...JSON_HEADERS, Authorization: `Bearer ${token}` }, body: JSON.stringify(rules)
+  })
+}
+
 export const dashboardApi = { summary: token => fetch(`${API_URL}/api/dashboard/summary`, { headers: { Authorization: `Bearer ${token}` } }) }
 export const cashFlowApi = { get: token => fetch(`${API_URL}/api/finance/cash-flow`, { headers: { Authorization: `Bearer ${token}` } }) }
 

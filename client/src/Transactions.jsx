@@ -57,6 +57,15 @@ function Transactions({ token, onBack, onSessionExpired }) {
     finally { setLoading(false) }
   }
 
+  async function loadSavings() {
+    try {
+      const response = await savingsApi.list(token)
+      const result = await response.json()
+      if (response.status === 401) return onSessionExpired(result.message)
+      if (response.ok) setSavings(result)
+    } catch { /* ignore background refresh errors */ }
+  }
+
   useEffect(() => { loadTransactions(1) }, [token, filters.type, filters.category, filters.search, filters.from, filters.to])
   useEffect(() => {
     let cancelled = false
@@ -139,14 +148,21 @@ function fill(data) { setForm({ ...empty, ...data, amount: String(data.amount ??
       if (!response.ok) throw new Error(result.message || 'Could not save transaction.')
       const roundUp = result.transaction?.microSavings?.roundUp
       const rewards = result.transaction?.microSavings?.streakRewards || []
+      const streak = result.transaction?.microSavings?.streak
       let confirmation = editing ? 'Transaction updated.' : 'Transaction saved.'
       if (roundUp?.outcome === 'deposited') confirmation += ` Automatic round-up saved ${money(roundUp.amountMinor / 100)}.`
       else if (roundUp?.reason === 'monthly_cap') confirmation += ' Round-up skipped because the monthly cap is reached.'
       else if (roundUp?.reason === 'cash_safety_floor') confirmation += ' Round-up skipped to preserve your cash safety floor.'
-      if (rewards.some(item => item.outcome === 'deposited')) confirmation += ' A low-spend streak reward was added to savings.'
-      else if (rewards.some(item => item.outcome === 'skipped')) confirmation += ' A streak reward was skipped because of the monthly cap or cash safety floor.'
+      if (rewards.some(item => item.outcome === 'deposited')) {
+        const totalStreakSaved = rewards.filter(item => item.outcome === 'deposited').reduce((sum, item) => sum + (item.amountMinor || 0), 0) / 100
+        confirmation += ` Low-spend streak saved ${money(totalStreakSaved)}${streak?.current ? ` (streak: ${streak.current} day${streak.current === 1 ? '' : 's'})` : ''}.`
+      } else if (rewards.some(item => item.outcome === 'skipped')) {
+        confirmation += ' Streak savings skipped due to cap or available balance floor.'
+      } else if (streak?.streakReset) {
+        confirmation += ' Your low-spending streak has reset.'
+      }
       setForm(empty); setEditing(''); setStatus(confirmation)
-      await loadTransactions(1)
+      await Promise.all([loadTransactions(1), loadSavings()])
     } catch (error) { setStatus(error.message === 'Failed to fetch' ? 'Can’t reach the server.' : error.message) }
     finally { setSaving(false) }
   }
@@ -158,7 +174,7 @@ function fill(data) { setForm({ ...empty, ...data, amount: String(data.amount ??
       const result = response.status === 204 ? {} : await response.json()
       if (response.status === 401) return onSessionExpired(result.message)
       if (!response.ok) throw new Error(result.message || 'Could not delete transaction.')
-      setStatus('Transaction deleted.'); await loadTransactions(Math.max(1, data.page))
+      setStatus('Transaction deleted.'); await Promise.all([loadTransactions(Math.max(1, data.page)), loadSavings()])
     } catch (error) { setStatus(error.message) }
   }
 

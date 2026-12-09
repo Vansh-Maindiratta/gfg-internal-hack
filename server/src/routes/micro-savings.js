@@ -15,4 +15,9 @@ router.put('/rules', async (request, response, next) => {
   catch (error) { return next(error) }
 })
 
+router.post('/finalize-day', async (request, response, next) => {
+  try { return response.json(await microSavingsService.finalizeDay(request.user.id, request.user.email, request.body?.localDate)) }
+  catch (error) { return next(error) }
+})
+
 export default router

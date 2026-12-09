@@ -19,7 +19,7 @@ export function createApp() {
 
   app.use(cors({
     origin: getSafeClientUrl(),
-    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization']
   }))
   app.use(express.json({ limit: '2mb' }))
@@ -79,17 +79,28 @@ export function createApp() {
 
   app.get('/api/savings', requireAuth, async (request, response) => {
     try {
-      const transactions = await SavingsTransaction.find({ userId: request.user.id })
-        .sort({ createdAt: -1 }).limit(100)
-      const [totals] = await SavingsTransaction.aggregate([
-        { $match: { userId: new mongoose.Types.ObjectId(request.user.id) } },
-        { $group: {
-          _id: null,
-          deposits: { $sum: { $cond: [{ $eq: ['$type', 'deposit'] }, '$amount', 0] } },
-          withdrawals: { $sum: { $cond: [{ $eq: ['$type', 'withdrawal'] }, '$amount', 0] } }
-        } }
+      const oid = new mongoose.Types.ObjectId(request.user.id)
+      const [transactions, totals, bucketRows] = await Promise.all([
+        SavingsTransaction.find({ userId: request.user.id }).sort({ createdAt: -1 }).limit(100),
+        SavingsTransaction.aggregate([
+          { $match: { userId: oid } },
+          { $group: {
+            _id: null,
+            deposits: { $sum: { $cond: [{ $eq: ['$type', 'deposit'] }, '$amount', 0] } },
+            withdrawals: { $sum: { $cond: [{ $eq: ['$type', 'withdrawal'] }, '$amount', 0] } }
+          } }
+        ]).then(rows => rows[0] || {}),
+        SavingsTransaction.aggregate([
+          { $match: { userId: oid } },
+          { $group: {
+            _id: { $ifNull: ['$bucket', 'General Savings'] },
+            deposits: { $sum: { $cond: [{ $eq: ['$type', 'deposit'] }, '$amount', 0] } },
+            withdrawals: { $sum: { $cond: [{ $eq: ['$type', 'withdrawal'] }, '$amount', 0] } }
+          } }
+        ])
       ])
-      return response.json({ balance: Math.max(0, (totals?.deposits || 0) - (totals?.withdrawals || 0)), transactions })
+      const buckets = bucketRows.map(row => ({ name: row._id || 'General Savings', balance: Math.max(0, Number(((row.deposits || 0) - (row.withdrawals || 0)).toFixed(2))) }))
+      return response.json({ balance: Math.max(0, Number(((totals?.deposits || 0) - (totals?.withdrawals || 0)).toFixed(2))), buckets, transactions })
     } catch {
       return response.status(500).json({ message: 'Could not load your savings transactions.' })
     }
@@ -100,10 +111,12 @@ export function createApp() {
       const type = String(request.body.type || '')
       const amount = Number(request.body.amount)
       const note = String(request.body.note || '').trim()
+      const bucket = String(request.body.bucket || 'General Savings').trim() || 'General Savings'
       if (!['deposit', 'withdrawal'].includes(type) || !Number.isFinite(amount) || amount < 1 || amount > 10000000 || !Number.isInteger(amount)) {
         return response.status(400).json({ message: 'Choose add or remove and enter a whole rupee amount from ₹1 to ₹10,000,000.' })
       }
       if (note.length > 120) return response.status(400).json({ message: 'Notes must be 120 characters or fewer.' })
+      if (bucket.length > 60) return response.status(400).json({ message: 'Bucket name must be 60 characters or fewer.' })
 
       const [totals] = await SavingsTransaction.aggregate([
         { $match: { userId: new mongoose.Types.ObjectId(request.user.id) } },
@@ -117,7 +130,7 @@ export function createApp() {
       if (type === 'withdrawal' && amount > balance) {
         return response.status(400).json({ message: 'There is not enough money in savings for that withdrawal.' })
       }
-      const transaction = await SavingsTransaction.create({ userId: request.user.id, type, amount, note })
+      const transaction = await SavingsTransaction.create({ userId: request.user.id, type, amount, amountMinor: amount * 100, note, bucket })
       return response.status(201).json({ transaction, balance: balance + (type === 'deposit' ? amount : -amount) })
     } catch (error) {
       if (error.name === 'ValidationError' || error.name === 'CastError') {

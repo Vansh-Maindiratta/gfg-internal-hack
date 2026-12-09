@@ -59,6 +59,9 @@ export const microSavingsApi = {
   getRules: token => fetch(`${API_URL}/api/micro-savings/rules`, { headers: { Authorization: `Bearer ${token}` } }),
   updateRules: (token, rules) => fetch(`${API_URL}/api/micro-savings/rules`, {
     method: 'PUT', headers: { ...JSON_HEADERS, Authorization: `Bearer ${token}` }, body: JSON.stringify(rules)
+  }),
+  finalizeDay: (token, localDate = '') => fetch(`${API_URL}/api/micro-savings/finalize-day`, {
+    method: 'POST', headers: { ...JSON_HEADERS, Authorization: `Bearer ${token}` }, body: JSON.stringify({ localDate })
   })
 }
 

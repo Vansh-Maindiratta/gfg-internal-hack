@@ -106,9 +106,8 @@ export const transactionService = {
     const transaction = await repository.find({ userId }, id)
     if (!transaction) throw Object.assign(new Error('Transaction not found.'), { status: 404 })
     const previous = transaction.toObject()
-    await microSavingsService.reconcileExpense(userId, email, { ...previous, type: 'income' }, previous)
     await repository.remove(transaction)
-    await microSavingsService.reconcileExpense(userId, email, { ...previous, type: 'income' }, previous)
+    return microSavingsService.reconcileExpense(userId, email, { ...previous, type: 'income' }, previous)
   },
   async potentialDuplicates(userId, inputs) {
     if (!Array.isArray(inputs) || inputs.length > 500) throw Object.assign(new Error('Check up to 500 rows at a time.'), { status: 400 })

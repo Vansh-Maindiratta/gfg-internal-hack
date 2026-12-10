@@ -14,6 +14,7 @@ import microSavingsRoutes from './routes/micro-savings.js'
 import { dashboardSummary } from './controllers/transaction.controller.js'
 import { getCashFlow } from './controllers/cashflow.controller.js'
 import investmentRoutes from './routes/investment.js'
+import guardrailsRoutes from './routes/guardrails.js'
 
 export function createApp() {
   const app = express()
@@ -36,6 +37,7 @@ export function createApp() {
   app.use('/api/transactions', transactionRoutes)
   app.use('/api/micro-savings', microSavingsRoutes)
   app.use('/api/investment', investmentRoutes)
+  app.use('/api/guardrails', guardrailsRoutes)
   app.get('/api/dashboard/summary', requireAuth, dashboardSummary)
   app.get('/api/finance/cash-flow', requireAuth, getCashFlow)
 

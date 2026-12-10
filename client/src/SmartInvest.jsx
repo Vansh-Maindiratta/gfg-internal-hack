@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { investmentApi } from './api.js'
+import { guardrailsApi, investmentApi } from './api.js'
 
 const money = value => value == null ? '—' : `₹${Number(value).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
 const formatRate = value => `${Number(value).toLocaleString('en-IN', { maximumFractionDigits: 2 })}%`
@@ -27,10 +27,11 @@ function ProjectionChart({ points }) {
   </div>
 }
 
-function SmartInvest({ token, onTransactions, onSessionExpired }) {
+function SmartInvest({ token, onTransactions, onGuardrails, onSessionExpired }) {
   const [overview, setOverview] = useState(null)
   const [recommendation, setRecommendation] = useState(null)
   const [simulation, setSimulation] = useState(null)
+  const [guardrailAlert, setGuardrailAlert] = useState(null)
   const [riskPreference, setRiskPreference] = useState('low')
   const [horizonMonths, setHorizonMonths] = useState('12')
   const [emergencyMonths, setEmergencyMonths] = useState('1')
@@ -84,6 +85,7 @@ function SmartInvest({ token, onTransactions, onSessionExpired }) {
     const rate = Number(annualRate)
     if (!Number.isFinite(contribution) || contribution < 0 || contribution > 10000000 || !Number.isInteger(duration) || duration < 1 || duration > 600 || !Number.isFinite(rate) || rate < -90 || rate > 100) {
       setSimulation(null)
+      setGuardrailAlert(null)
       return
     }
     let cancelled = false
@@ -94,7 +96,25 @@ function SmartInvest({ token, onTransactions, onSessionExpired }) {
       if (!response.ok) throw new Error(result.message || 'Could not calculate the simulation.')
       if (!cancelled) setSimulation(result.simulation)
     }).catch(reason => { if (!cancelled) setSimulationError(reason.message) })
-    return () => { cancelled = true }
+
+    const guardrailTimer = setTimeout(() => {
+      guardrailsApi.simulate(token, {
+        categoryId,
+        monthlyInvestment: contribution,
+        monthlySaving: 0,
+        oneTimeInvestment: 0,
+        horizonMonths: duration
+      }).then(async response => {
+        if (!response.ok) return
+        const result = await response.json()
+        if (!cancelled) setGuardrailAlert(result)
+      }).catch(() => { /* keep simulator responsive if guardrail endpoint fails */ })
+    }, 150)
+
+    return () => {
+      cancelled = true
+      clearTimeout(guardrailTimer)
+    }
   }, [token, categoryId, monthlyContribution, durationMonths, annualRate])
 
   const monthlySavingsNote = useMemo(() => {
@@ -176,6 +196,40 @@ function SmartInvest({ token, onTransactions, onSessionExpired }) {
         <label className="field"><span>Assumed annual return (%)</span><input type="number" min="-90" max="100" step="0.1" value={annualRate} onChange={event => { setScenario('custom'); setAnnualRate(event.target.value) }} /></label>
       </div>
       <p className="smart-scenario-note">{selectedCategory?.name || 'Selected category'} · {selectedCategory ? `${scenario === 'custom' ? 'Custom' : `${scenario[0].toUpperCase()}${scenario.slice(1)} scenario`} assumption; hypothetical, not a market forecast.` : 'Illustrative, not a market forecast.'} {simulation?.compounding}</p>
+      {guardrailAlert?.simulation && (
+        <div className={`smart-guardrail-alert ${String(guardrailAlert.simulation.risk.overall || 'Low').toLowerCase()}`} role="status">
+          <div className="smart-guardrail-head">
+            <span className={`guardrail-badge ${String(guardrailAlert.simulation.risk.overall || 'Low').toLowerCase()}`}>
+              <i className="guardrail-dot" />
+              Pre-Investment Guardrail: {guardrailAlert.simulation.risk.overall} Risk
+            </span>
+            <div className="smart-guardrail-actions">
+              {guardrailAlert.simulation.risk.overall !== 'Low' && (
+                <button
+                  type="button"
+                  className="guardrail-ghost-btn"
+                  onClick={() => {
+                    const safeCat = guardrailAlert.snapshot?.recommendations?.saferCategory || 'liquid'
+                    const resolvedSafeCat = safeCat === 'rd' && Number(durationMonths) < 6 ? 'liquid' : safeCat
+                    setMonthlyContribution(String(guardrailAlert.snapshot?.recommendations?.maxSafeMonthlyInvestment ?? 0))
+                    setCategoryId(resolvedSafeCat)
+                  }}
+                >
+                  Use safe limit ({money(guardrailAlert.snapshot?.recommendations?.maxSafeMonthlyInvestment ?? 0)}/mo)
+                </button>
+              )}
+              {onGuardrails && (
+                <button type="button" className="guardrail-ghost-btn" onClick={onGuardrails}>What-If Simulator ↗</button>
+              )}
+            </div>
+          </div>
+          {guardrailAlert.simulation.alerts?.map(alert => (
+            <p key={alert.id}>
+              <strong>{alert.title}:</strong> {alert.message} <em>{alert.recommendation}</em>
+            </p>
+          ))}
+        </div>
+      )}
       {simulationError && <p className="status" role="status">{simulationError}</p>}
       <div className="smart-simulation-summary">
         <article><span>TOTAL INVESTED</span><strong>{money(simulation?.totalInvested)}</strong></article>

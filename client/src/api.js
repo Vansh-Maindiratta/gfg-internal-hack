@@ -73,6 +73,11 @@ export const investmentApi = {
   simulate: (token, inputs) => fetch(`${API_URL}/api/investment/simulate`, { method: 'POST', headers: { ...JSON_HEADERS, Authorization: `Bearer ${token}` }, body: JSON.stringify(inputs) })
 }
 
+export const guardrailsApi = {
+  overview: token => fetch(`${API_URL}/api/guardrails/overview`, { headers: { Authorization: `Bearer ${token}` } }),
+  simulate: (token, inputs) => fetch(`${API_URL}/api/guardrails/simulate`, { method: 'POST', headers: { ...JSON_HEADERS, Authorization: `Bearer ${token}` }, body: JSON.stringify(inputs) })
+}
+
 export const savingsApi = {
   list: token => fetch(`${API_URL}/api/savings`, { headers: { Authorization: `Bearer ${token}` } }),
   create: (token, entry) => fetch(`${API_URL}/api/savings`, { method: 'POST', headers: { ...JSON_HEADERS, Authorization: `Bearer ${token}` }, body: JSON.stringify(entry) })

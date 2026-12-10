@@ -4,12 +4,14 @@ import Dashboard from './Dashboard.jsx'
 import Transactions from './Transactions.jsx'
 import CashFlow from './CashFlow.jsx'
 import MicroSavings from './MicroSavings.jsx'
+import SmartInvest from './SmartInvest.jsx'
 import { useEffect, useState } from 'react'
 
 const TOKEN_STORAGE_KEY = 'sprout_auth_token'
 
 const initialForm = { name: '', email: '', allowance: '', stipend: '', fixedBills: '', savingsGoal: '', openingBalance: '' }
 const initialAuthForm = { name: '', email: '', password: '' }
+const pageForPath = path => ({ '/transactions': 'transactions', '/cash-flow': 'cash-flow', '/micro-savings': 'micro-savings', '/smart-invest': 'smart-invest' }[path] || 'dashboard')
 
 const fields = [
   { name: 'allowance', label: 'Monthly allowance', hint: 'Pocket money from home', icon: '↗' },
@@ -25,7 +27,7 @@ function App() {
   const [checkingSession, setCheckingSession] = useState(() => Boolean(localStorage.getItem(TOKEN_STORAGE_KEY)))
   const [showProfileEditor, setShowProfileEditor] = useState(false)
   const [hasProfile, setHasProfile] = useState(false)
-  const [currentPage, setCurrentPage] = useState(() => window.location.pathname === '/transactions' ? 'transactions' : window.location.pathname === '/cash-flow' ? 'cash-flow' : window.location.pathname === '/micro-savings' ? 'micro-savings' : 'dashboard')
+  const [currentPage, setCurrentPage] = useState(() => pageForPath(window.location.pathname))
 
   const [authMode, setAuthMode] = useState('login')
   const [authForm, setAuthForm] = useState(initialAuthForm)
@@ -37,13 +39,13 @@ function App() {
   const [loading, setLoading] = useState(false)
 
   useEffect(() => {
-    const syncPage = () => setCurrentPage(window.location.pathname === '/transactions' ? 'transactions' : window.location.pathname === '/cash-flow' ? 'cash-flow' : window.location.pathname === '/micro-savings' ? 'micro-savings' : 'dashboard')
+    const syncPage = () => setCurrentPage(pageForPath(window.location.pathname))
     window.addEventListener('popstate', syncPage)
     return () => window.removeEventListener('popstate', syncPage)
   }, [])
 
   function navigate(page) {
-    const path = page === 'transactions' ? '/transactions' : page === 'cash-flow' ? '/cash-flow' : page === 'micro-savings' ? '/micro-savings' : '/'
+    const path = page === 'transactions' ? '/transactions' : page === 'cash-flow' ? '/cash-flow' : page === 'micro-savings' ? '/micro-savings' : page === 'smart-invest' ? '/smart-invest' : '/'
     if (window.location.pathname !== path) window.history.pushState({}, '', path)
     setCurrentPage(page)
     setShowProfileEditor(false)
@@ -252,10 +254,13 @@ function App() {
       <button type="button" className={`account-nav-link ${currentPage === 'transactions' ? 'active' : ''}`} onClick={() => navigate('transactions')}>Transactions</button>
       <button type="button" className={`account-nav-link ${currentPage === 'cash-flow' ? 'active' : ''}`} onClick={() => navigate('cash-flow')}>Cash flow</button>
       <button type="button" className={`account-nav-link ${currentPage === 'micro-savings' ? 'active' : ''}`} onClick={() => navigate('micro-savings')}>Micro-savings</button>
+      <button type="button" className={`account-nav-link ${currentPage === 'smart-invest' ? 'active' : ''}`} onClick={() => navigate('smart-invest')}>Smart Invest</button>
       <button type="button" className="logout-btn" onClick={signOut}>Sign out</button>
     </nav>}
     {user && currentPage === 'transactions' ? (
       <Transactions token={token} onBack={() => navigate('dashboard')} onSessionExpired={message => { localStorage.removeItem(TOKEN_STORAGE_KEY); setToken(''); setUser(null); setAuthStatus(message) }} />
+    ) : user && currentPage === 'smart-invest' ? (
+      <SmartInvest token={token} onTransactions={() => navigate('transactions')} onSessionExpired={message => { localStorage.removeItem(TOKEN_STORAGE_KEY); setToken(''); setUser(null); setAuthStatus(message) }} />
     ) : user && currentPage === 'cash-flow' ? (
       <CashFlow token={token} onTransactions={() => navigate('transactions')} onSessionExpired={message => { localStorage.removeItem(TOKEN_STORAGE_KEY); setToken(''); setUser(null); setAuthStatus(message) }} />
     ) : user && currentPage === 'micro-savings' ? (

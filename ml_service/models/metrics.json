@@ -1,0 +1,198 @@
+{
+  "model_version": "student-savings-linear-regression-v1",
+  "dataset": {
+    "source": "student_spending (1).csv",
+    "original_shape": [
+      1000,
+      18
+    ],
+    "columns": [
+      "Unnamed: 0",
+      "age",
+      "gender",
+      "year_in_school",
+      "major",
+      "monthly_income",
+      "financial_aid",
+      "tuition",
+      "housing",
+      "food",
+      "transportation",
+      "books_supplies",
+      "entertainment",
+      "personal_care",
+      "technology",
+      "health_wellness",
+      "miscellaneous",
+      "preferred_payment_method"
+    ],
+    "data_types": {
+      "Unnamed: 0": "int64",
+      "age": "int64",
+      "gender": "str",
+      "year_in_school": "str",
+      "major": "str",
+      "monthly_income": "int64",
+      "financial_aid": "int64",
+      "tuition": "int64",
+      "housing": "int64",
+      "food": "int64",
+      "transportation": "int64",
+      "books_supplies": "int64",
+      "entertainment": "int64",
+      "personal_care": "int64",
+      "technology": "int64",
+      "health_wellness": "int64",
+      "miscellaneous": "int64",
+      "preferred_payment_method": "str"
+    },
+    "numeric_columns": [
+      "age",
+      "monthly_income",
+      "financial_aid",
+      "tuition",
+      "housing",
+      "food",
+      "transportation",
+      "books_supplies",
+      "entertainment",
+      "personal_care",
+      "technology",
+      "health_wellness",
+      "miscellaneous"
+    ],
+    "categorical_columns": [
+      "gender",
+      "year_in_school",
+      "major",
+      "preferred_payment_method"
+    ],
+    "missing_values": {
+      "age": 0,
+      "gender": 0,
+      "year_in_school": 0,
+      "major": 0,
+      "monthly_income": 0,
+      "financial_aid": 0,
+      "tuition": 0,
+      "housing": 0,
+      "food": 0,
+      "transportation": 0,
+      "books_supplies": 0,
+      "entertainment": 0,
+      "personal_care": 0,
+      "technology": 0,
+      "health_wellness": 0,
+      "miscellaneous": 0,
+      "preferred_payment_method": 0
+    },
+    "duplicate_rows": 0,
+    "invalid_financial_rows": 0,
+    "clean_rows": 1000,
+    "ranges": {
+      "age": {
+        "min": 18.0,
+        "max": 25.0
+      },
+      "monthly_income": {
+        "min": 501.0,
+        "max": 1500.0
+      },
+      "financial_aid": {
+        "min": 0.0,
+        "max": 1000.0
+      },
+      "tuition": {
+        "min": 3003.0,
+        "max": 6000.0
+      },
+      "housing": {
+        "min": 401.0,
+        "max": 1000.0
+      },
+      "food": {
+        "min": 100.0,
+        "max": 400.0
+      },
+      "transportation": {
+        "min": 50.0,
+        "max": 200.0
+      },
+      "books_supplies": {
+        "min": 50.0,
+        "max": 300.0
+      },
+      "entertainment": {
+        "min": 20.0,
+        "max": 150.0
+      },
+      "personal_care": {
+        "min": 20.0,
+        "max": 100.0
+      },
+      "technology": {
+        "min": 50.0,
+        "max": 300.0
+      },
+      "health_wellness": {
+        "min": 30.0,
+        "max": 200.0
+      },
+      "miscellaneous": {
+        "min": 20.0,
+        "max": 200.0
+      }
+    },
+    "categories": {
+      "gender": [
+        "Female",
+        "Male",
+        "Non-binary"
+      ],
+      "year_in_school": [
+        "Freshman",
+        "Junior",
+        "Senior",
+        "Sophomore"
+      ],
+      "major": [
+        "Biology",
+        "Computer Science",
+        "Economics",
+        "Engineering",
+        "Psychology"
+      ],
+      "preferred_payment_method": [
+        "Cash",
+        "Credit/Debit Card",
+        "Mobile Payment App"
+      ]
+    },
+    "tuition_note": "Tuition is present, but its billing period is unspecified; it is excluded from the monthly savings target."
+  },
+  "selected_features": [
+    "financial_aid_share",
+    "expense_share_housing",
+    "expense_share_food",
+    "expense_share_transportation",
+    "expense_share_education",
+    "expense_share_entertainment",
+    "expense_share_health",
+    "expense_share_other"
+  ],
+  "target": "Savings rate, converted to the dataset's monthly savings amount for evaluation.",
+  "target_outlier_clipping": {
+    "method": "Training target clipped to the training split's 1st and 99th percentiles; held-out rows are not clipped.",
+    "lower_rate": -1.60818,
+    "upper_rate": 0.33809
+  },
+  "feature_notes": "The CSV contains one row per student profile, not dated monthly history. Savings rate is (monthly_income + financial_aid - recurring expenses) / total income. The unspecified-period tuition field is excluded. To avoid target leakage, LinearRegression uses only financial-aid share and recurring-expense composition shares, not raw income, aid, expense totals, tuition, or the derived savings value. The app scales the predicted rate by the student's own profile income in rupees.",
+  "evaluation": {
+    "r2": -0.3962,
+    "mae": 485.32,
+    "rmse": 582.6,
+    "unit": "dataset amount units; the source does not specify a currency",
+    "test_rows": 200
+  },
+  "model_path": "ml_service/models/student_savings.joblib"
+}

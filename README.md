@@ -6,7 +6,7 @@ Sprout is a student budget and transaction tracker. The React/Vite client talks 
 
 ```text
 client/src/
-  App.jsx, AuthPanel.jsx, Dashboard.jsx, Transactions.jsx, api.js
+  App.jsx, AuthPanel.jsx, Dashboard.jsx, Transactions.jsx, SmartInvest.jsx, api.js
 server/src/
   config/         Passport Google OAuth setup
   controllers/    HTTP handlers for ledger, documents, and dashboard summary
@@ -16,6 +16,7 @@ server/src/
   routes/         Auth and transaction endpoints
   services/       Ledger rules, OCR, PDF extraction, document parsing, CSV parsing, and cash-flow forecasts
   index.js        Express app, profile and legacy savings endpoints
+ml_service/       FastAPI savings-rate estimator, training script, and saved Linear Regression model
 ```
 
 The ledger API derives the owner from the verified bearer token. Transaction amounts are accepted as rupees and stored as integer paise (`amountMinor`). Balances include paid records only and are derived from the opening balance plus paid income less paid expenses; editing and deleting a ledger entry therefore recomputes the result naturally. Unpaid invoices remain in history without reducing available balance. The old savings ledger remains separate.
@@ -89,6 +90,9 @@ All routes require `Authorization: Bearer <token>`.
 - `POST /api/transactions/csv/import` — JSON `{ "transactions": [...] }`, up to 500 selected rows. Each row passes through the same transaction service and validation as manual entry. Response includes per-row successes and failures.
 - `GET /api/dashboard/summary` — authenticated lifetime and current-month totals, current balance, monthly budget remainder, daily safe-to-spend estimate, and category spending.
 - `GET /api/finance/cash-flow` — authenticated current balance, month totals/net cash flow, daily safe-to-spend and today's spend, forecast, runway, health indicator, and actual/projected chart series.
+- `GET /api/investment/overview` — authenticated profile income, paid ledger totals, available balance, savings ledger, unpaid obligations, model estimate, and model evaluation.
+- `POST /api/investment/recommend` — authenticated liquidity check using current records plus risk preference, duration, and emergency-fund target (`riskPreference`, `horizonMonths`, `emergencyMonths`).
+- `POST /api/investment/simulate` — authenticated monthly contribution scenario (`categoryId`, `monthlyContribution`, `durationMonths`, `annualRate`) with total contributions, estimated value/gain, and a month-wise series.
 - `GET /api/micro-savings/rules` — authenticated settings, savings balance, this month's automatic deposits, streak progress, and recent deposit/skip activity. Evaluates completed low-spend days when the endpoint is read.
 - `PUT /api/micro-savings/rules` — authenticated partial update of rule settings (`roundUpsEnabled`, `roundUpIncrement`, `streakRewardsEnabled`, `dailySpendLimit`, `streakDays`, `streakReward`, `monthlyCap`, `cashSafetyFloor`, and `timezone`). Both automatic rules start paused.
 
@@ -105,6 +109,28 @@ Uploads are held in memory only and discarded after processing. Tesseract.js per
 - CSV dates in ambiguous numeric formats are interpreted day-first (common Indian bank statement format); check the preview before import. The importer is capped at 500 transactions per batch.
 - Month-to-date totals use the server’s local calendar. Safe-to-spend is a planning estimate based on profile income, fixed bills, recorded monthly expenses, and days remaining; it is not investment advice.
 - Google OAuth needs valid client credentials and a callback URL registered in Google Cloud. Without those values, password auth remains available and the Google button returns a configuration message.
+
+### Smart Invest and local ML service
+
+Smart Invest uses the existing profile, paid transaction ledger, savings ledger, and unpaid expense records. It adds no collections or tables. Its liquidity check keeps the savings estimate separate from actual cash, reserves the remaining fixed-bill budget and unpaid expenses, and requires a configurable emergency-fund buffer. The existing savings ledger is counted toward that buffer because Sprout does not yet store a separate emergency-fund designation; treat the buffer as an estimate. Suggested monthly allocations are capped by the lowest of the model estimate, the existing profile budget headroom, and cash after obligations.
+
+The root `student_spending (1).csv` has 1,000 profile rows and no time series. The unnamed index column is discarded; missing values, duplicate rows, and invalid negative financial amounts are checked during training. Savings is derived as monthly income plus aid less the recurring expense categories. Tuition is excluded because the dataset does not say whether its amount is monthly, term-based, or annual. The currency is also unspecified. The Linear Regression predicts a savings rate from financial-aid share and normalized expense-category mix, avoiding raw target inputs; the app treats the profile stipend as a proxy for supplemental aid and scales that rate by the student's own total profile income in rupees. Training-target tails are clipped at the training split's 1st and 99th percentiles; held-out labels stay unchanged. The held-out score is shown in the UI. If it is poor, the page labels the estimate experimental and shows the existing budget calculation separately.
+
+Set up and start the model service in a third terminal:
+
+```bash
+cd ml_service
+python -m venv .venv
+# Windows PowerShell
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+python train_model.py
+uvicorn main:app --host 127.0.0.1 --port 8001
+```
+
+`python train_model.py` retrains from the root CSV and writes `ml_service/models/student_savings.joblib` and `ml_service/models/metrics.json`. The Express API proxies only the authenticated student's financial features to `http://127.0.0.1:8001`; set `ML_SERVICE_URL` if the local service uses another address. If the model service is offline, actual balances and the simulator still load, while prediction-based eligibility stays unavailable.
+
+The simulator assumes end-of-month contributions and monthly compounding. Scenario rates are educational inputs only, not market data or return forecasts. A SIP is a recurring investment method, not an asset category. Index funds are market-linked; liquid funds can fluctuate; digital gold has price, platform, and custody risks; recurring deposits follow provider-specific interest and withdrawal terms.
 
 ## Build check
 

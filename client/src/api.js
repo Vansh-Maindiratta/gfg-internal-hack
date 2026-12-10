@@ -67,6 +67,11 @@ export const microSavingsApi = {
 
 export const dashboardApi = { summary: token => fetch(`${API_URL}/api/dashboard/summary`, { headers: { Authorization: `Bearer ${token}` } }) }
 export const cashFlowApi = { get: token => fetch(`${API_URL}/api/finance/cash-flow`, { headers: { Authorization: `Bearer ${token}` } }) }
+export const investmentApi = {
+  overview: token => fetch(`${API_URL}/api/investment/overview`, { headers: { Authorization: `Bearer ${token}` } }),
+  recommend: (token, options) => fetch(`${API_URL}/api/investment/recommend`, { method: 'POST', headers: { ...JSON_HEADERS, Authorization: `Bearer ${token}` }, body: JSON.stringify(options) }),
+  simulate: (token, inputs) => fetch(`${API_URL}/api/investment/simulate`, { method: 'POST', headers: { ...JSON_HEADERS, Authorization: `Bearer ${token}` }, body: JSON.stringify(inputs) })
+}
 
 export const savingsApi = {
   list: token => fetch(`${API_URL}/api/savings`, { headers: { Authorization: `Bearer ${token}` } }),

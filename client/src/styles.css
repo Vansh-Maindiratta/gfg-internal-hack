@@ -1315,3 +1315,95 @@ button span {
 @media(max-width:1050px){.smart-overview-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.smart-category-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.smart-simulator-fields{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:700px){.smart-invest-page{padding-top:18px}.smart-overview-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.smart-explainer-grid{grid-template-columns:1fr}.smart-eligibility-settings{grid-template-columns:1fr}.smart-simulator-fields{grid-template-columns:1fr 1fr}.smart-model-metrics>span{width:100%}}
 @media(max-width:460px){.smart-overview-grid,.smart-category-grid,.smart-simulation-summary,.smart-simulator-fields{grid-template-columns:1fr}.smart-invest-welcome{align-items:flex-start;gap:12px}.smart-invest-badge{margin-top:8px}.smart-category-card p{min-height:0}.smart-eligibility-panel,.smart-explainer-panel,.smart-category-panel,.smart-simulator-panel{padding:16px 13px}}
+
+.guardrails-page{max-width:1160px;padding:25px 0 64px}
+.guardrail-header-badges{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+.guardrail-header-badges small{color:#92988d;font-size:10px}
+.guardrail-badge{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:20px;font-size:9px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;white-space:nowrap}
+.guardrail-badge.low{background:#edf4e6;color:#3b5d30;border:1px solid #cce0bd}
+.guardrail-badge.medium{background:#fcf6e4;color:#836324;border:1px solid #ead8a8}
+.guardrail-badge.high{background:#fcf0eb;color:#8f4730;border:1px solid #e9c9bc}
+.guardrail-dot{width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block}
+.guardrail-risk-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.guardrail-risk-card{display:flex;flex-direction:column;gap:9px;padding:18px;border:1px solid #e9ebe3;border-radius:12px;background:#fff}
+.guardrail-risk-card.low{border-color:#dce8d2;background:#f7faf3}
+.guardrail-risk-card.medium{border-color:#eadfc3;background:#fdfaf0}
+.guardrail-risk-card.high{border-color:#ebd6cb;background:#fdf6f2}
+.guardrail-card-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.guardrail-card-top>span:first-child{color:#87927e;font-size:8px;font-weight:700;letter-spacing:.9px}
+.guardrail-risk-card strong{color:#344a37;font:700 20px Manrope,sans-serif;letter-spacing:-.5px}
+.guardrail-risk-card p{margin:0;color:#6c7567;font-size:10px;line-height:1.55}
+.guardrail-metrics-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.guardrail-metrics-grid article{display:flex;flex-direction:column;gap:7px;padding:14px;border:1px solid #eef0e9;border-radius:9px;background:#fafbf8}
+.guardrail-metrics-grid span{color:#87927e;font-size:8px;font-weight:700;letter-spacing:.8px}
+.guardrail-metrics-grid strong{color:#344a37;font:700 18px Manrope,sans-serif;letter-spacing:-.4px}
+.guardrail-metrics-grid small{color:#92988d;font-size:9px;line-height:1.45}
+.guardrail-quick-links,.guardrail-preset-actions,.smart-guardrail-actions{display:flex;flex-wrap:wrap;gap:8px}
+.guardrail-ghost-btn{background:#f4f7f0;color:#344a37;border:1px solid #dce5d3;padding:8px 11px;font-size:9px;border-radius:7px}
+.guardrail-ghost-btn:hover{background:#e9f0e1;transform:translateY(-1px)}
+.guardrail-ghost-btn.danger{background:#fcf3ee;color:#8b4a33;border-color:#ebd0c4}
+.guardrail-ghost-btn.danger:hover{background:#f8e6dd}
+.guardrail-rec-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.guardrail-rec-box{display:flex;flex-direction:column;gap:7px;padding:16px;border:1px solid #dce8d2;border-radius:10px;background:#f5f8f0}
+.guardrail-rec-box span{color:#6f8064;font-size:8px;font-weight:700;letter-spacing:.9px}
+.guardrail-rec-box strong{color:#344a37;font:700 22px Manrope,sans-serif}
+.guardrail-rec-box small{color:#667062;font-size:10px;line-height:1.55}
+.guardrail-sim-layout{display:grid;grid-template-columns:1fr 1fr;gap:20px;align-items:start;margin-top:8px}
+.guardrail-sim-controls{display:flex;flex-direction:column;gap:14px}
+.guardrail-slider-field{display:flex;flex-direction:column;gap:7px;padding:12px 14px;border:1px solid #eef0e9;border-radius:9px;background:#fafbf8}
+.guardrail-slider-field>div{display:flex;justify-content:space-between;align-items:center;font-size:10px;color:#596257;font-weight:600}
+.guardrail-slider-field>div strong{color:#344a37;font:700 13px Manrope,sans-serif}
+.guardrail-slider-field input[type="range"]{width:100%;accent-color:#526c49;cursor:pointer}
+.guardrail-slider-field input[type="number"]{height:36px;padding:0 10px;border:1px solid #e4e8df;border-radius:7px;background:#fff;color:#344a37;font:500 11px "DM Sans",sans-serif}
+.guardrail-select-row{display:grid;grid-template-columns:1.3fr .8fr .9fr;gap:10px}
+.guardrail-sim-results{display:flex;flex-direction:column;gap:14px}
+.guardrail-sim-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:14px 16px;border-radius:10px;border:1px solid #dce8d2;background:#f5f8f0}
+.guardrail-sim-banner.medium{border-color:#eadfc3;background:#fcf8ed}
+.guardrail-sim-banner.high{border-color:#ebd6cb;background:#fcf5f1}
+.guardrail-sim-banner>div{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.guardrail-sim-banner strong{color:#344a37;font-size:11px}
+.guardrail-sim-banner>span{color:#78836f;font-size:9px;font-weight:600}
+.guardrail-impact-bars{display:flex;flex-direction:column;gap:12px;padding:16px;border:1px solid #eef0e9;border-radius:10px;background:#fff}
+.guardrail-bar-row{display:flex;flex-direction:column;gap:6px}
+.guardrail-bar-row>div:first-child{display:flex;justify-content:space-between;gap:8px;font-size:10px;color:#667062}
+.guardrail-bar-row strong{color:#344a37}
+.guardrail-bar-row em{font-style:normal}
+.guardrail-meter{height:7px;border-radius:6px;background:#ebefe6;overflow:hidden}
+.guardrail-meter span{display:block;height:100%;border-radius:inherit;background:#6d9458;transition:width .2s ease}
+.guardrail-meter span.warn{background:#c49a4e}
+.guardrail-meter span.danger{background:#b7684a}
+.guardrail-mini-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding-top:8px;border-top:1px solid #eef0e9}
+.guardrail-mini-stats article{display:flex;flex-direction:column;gap:4px}
+.guardrail-mini-stats span{font-size:8px;font-weight:700;color:#87927e;letter-spacing:.7px}
+.guardrail-mini-stats strong{font:700 14px Manrope,sans-serif;color:#344a37}
+.guardrail-chart-block{margin-top:18px;padding-top:16px;border-top:1px solid #eef0e9}
+.guardrail-sim-key{background:#344a37}
+.guardrail-reserve-key{background:#8ab071}
+.guardrail-sim-line{fill:none;stroke:#344a37;stroke-width:3;stroke-linejoin:round;stroke-linecap:round}
+.guardrail-reserve-line{fill:none;stroke:#8ab071;stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round}
+.guardrail-sim-point{fill:#344a37;stroke:#fff;stroke-width:2}
+.guardrail-zero-line{stroke:#cfa18e;stroke-width:1.5;stroke-dasharray:4 4}
+.guardrail-alerts-list{display:flex;flex-direction:column;gap:10px;margin-top:18px;padding-top:16px;border-top:1px solid #eef0e9}
+.guardrail-alerts-list h3{margin:0 0 4px;font-size:14px;color:#344a37;letter-spacing:-.3px}
+.guardrail-alert-item{display:flex;flex-direction:column;gap:6px;padding:13px 15px;border:1px solid #e9ebe3;border-radius:10px;background:#fafbf8}
+.guardrail-alert-item.low{border-color:#dce8d2;background:#f7faf3}
+.guardrail-alert-item.medium{border-color:#eadfc3;background:#fdfaf0}
+.guardrail-alert-item.high{border-color:#ebd6cb;background:#fdf6f2}
+.guardrail-alert-head{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.guardrail-alert-head strong{color:#344a37;font-size:11px}
+.guardrail-alert-item p{margin:0;color:#5c6658;font-size:10px;line-height:1.55}
+.guardrail-alert-item small{color:#6f786a;font-size:9px;line-height:1.5}
+.dashboard-guardrail-strip{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:14px;padding:15px 18px;border:1px solid #dce8d2;border-radius:12px;background:#f5f8f0}
+.dashboard-guardrail-strip.medium{border-color:#eadfc3;background:#fcf8ed}
+.dashboard-guardrail-strip.high{border-color:#ebd6cb;background:#fcf5f1}
+.dashboard-guardrail-copy{display:flex;align-items:flex-start;gap:12px;flex:1}
+.dashboard-guardrail-copy strong{display:block;font-size:11px;color:#344a37;margin-bottom:3px}
+.dashboard-guardrail-copy p{margin:0;font-size:10px;color:#667062;line-height:1.5}
+.smart-guardrail-alert{display:flex;flex-direction:column;gap:8px;margin-top:14px;padding:14px 16px;border:1px solid #dce8d2;border-radius:10px;background:#f5f8f0}
+.smart-guardrail-alert.medium{border-color:#eadfc3;background:#fcf8ed}
+.smart-guardrail-alert.high{border-color:#ebd6cb;background:#fcf5f1}
+.smart-guardrail-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.smart-guardrail-alert p{margin:0;color:#5c6658;font-size:10px;line-height:1.5}
+.smart-guardrail-alert em{font-style:normal;color:#344a37;font-weight:600}
+@media(max-width:900px){.guardrail-risk-strip,.guardrail-metrics-grid,.guardrail-sim-layout,.guardrail-rec-grid{grid-template-columns:1fr}.guardrail-select-row{grid-template-columns:1fr}}
+@media(max-width:700px){.dashboard-guardrail-strip{flex-direction:column;align-items:flex-start}.guardrail-header-badges{align-items:flex-start}}

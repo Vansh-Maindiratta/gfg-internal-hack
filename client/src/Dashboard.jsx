@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
-import { dashboardApi } from './api.js'
+import { dashboardApi, guardrailsApi } from './api.js'
 
 const money = value => `₹${Number(value || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
 
-function Dashboard({ user, form, hasProfile, onEditProfile, token, onSessionExpired, onTransactions }) {
+function Dashboard({ user, form, hasProfile, onEditProfile, token, onSessionExpired, onTransactions, onGuardrails }) {
   const [summary, setSummary] = useState(null)
+  const [guardrail, setGuardrail] = useState(null)
   const [error, setError] = useState('')
   useEffect(() => {
     let cancelled = false
@@ -14,6 +15,12 @@ function Dashboard({ user, form, hasProfile, onEditProfile, token, onSessionExpi
       if (!response.ok) throw new Error(result.message || 'Could not load your financial summary.')
       if (!cancelled) setSummary(result)
     }).catch(reason => { if (!cancelled) setError(reason.message) })
+
+    guardrailsApi.overview(token).then(async response => {
+      if (!response.ok) return
+      const result = await response.json()
+      if (!cancelled) setGuardrail(result)
+    }).catch(() => { /* keep dashboard resilient if guardrails check fails */ })
     return () => { cancelled = true }
   }, [token])
   const monthlyIncome = Number(form.allowance || 0) + Number(form.stipend || 0)
@@ -62,6 +69,27 @@ function Dashboard({ user, form, hasProfile, onEditProfile, token, onSessionExpi
       </section>
 
       {error && <p className="status" role="status">{error}</p>}
+
+      {guardrail?.baseline && (
+        <section className={`dashboard-guardrail-strip ${String(guardrail.baseline.risk.overall || 'Low').toLowerCase()}`} aria-label="Liquidity guardrail status">
+          <div className="dashboard-guardrail-copy">
+            <span className={`guardrail-badge ${String(guardrail.baseline.risk.overall || 'Low').toLowerCase()}`}>
+              <i className="guardrail-dot" />
+              {guardrail.baseline.risk.overall} Risk
+            </span>
+            <div>
+              <strong>{guardrail.baseline.alerts?.[0]?.title || 'Liquidity & Risk Guardrails'}</strong>
+              <p>
+                {guardrail.snapshot.status.cashCrunchReason}
+                {' '}Safe investment limit: {money(guardrail.snapshot.recommendations.maxSafeMonthlyInvestment)}/mo · Emergency reserve target: {money(guardrail.snapshot.recommendations.minEmergencyReserve)}.
+              </p>
+            </div>
+          </div>
+          {onGuardrails && (
+            <button type="button" className="guardrail-ghost-btn" onClick={onGuardrails}>Open Guardrails ↗</button>
+          )}
+        </section>
+      )}
 
       <section className="dashboard-plan" id="monthly-plan">
         <div>

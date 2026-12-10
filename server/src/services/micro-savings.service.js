@@ -2,22 +2,64 @@ import mongoose from 'mongoose'
 import { MicroSavingsEvent } from '../models/MicroSavingsEvent.js'
 import { MicroSavingsRule } from '../models/MicroSavingsRule.js'
 import { SavingsTransaction } from '../models/SavingsTransaction.js'
+import { StreakDay } from '../models/StreakDay.js'
 import { Transaction } from '../models/Transaction.js'
 import { Profile } from '../models/Profile.js'
 import { transactionRepository } from '../repositories/transaction.repository.js'
-import { advanceLowSpendStreak, calculateRoundUpMinor, getAutomaticSavingsSkipReason, isPaidExpense, localDateKey, localMonthKey, nextLocalDate } from './micro-savings-core.js'
+import {
+  calculateDailySafeToSpendMinor,
+  calculateDailyThresholdMinor,
+  calculateRoundUpMinor,
+  computeStreakTimeline,
+  getAutomaticSavingsSkipReasonDetailed,
+  isPaidExpense,
+  localDateKey,
+  localMonthKey,
+  previousLocalDate
+} from './micro-savings-core.js'
 
-const defaults = { roundUpsEnabled: false, roundUpIncrement: 10, streakRewardsEnabled: false, dailySpendLimit: 500, streakDays: 7, streakReward: 50, monthlyCap: 1000, cashSafetyFloor: 500, timezone: 'Asia/Kolkata' }
+const defaults = {
+  roundUpsEnabled: false,
+  roundUpIncrement: 10,
+  streakRewardsEnabled: false,
+  limitMode: 'safe_to_spend_percent',
+  thresholdPercent: 80,
+  dailySpendLimit: 500,
+  rewardMode: 'daily_surplus',
+  streakDays: 7,
+  streakReward: 50,
+  savingsBucket: 'Short-Term Savings',
+  monthlyCap: 1000,
+  cashSafetyFloor: 500,
+  timezone: 'Asia/Kolkata'
+}
+
 const minor = amount => Math.round(Number(amount || 0) * 100)
-const previousLocalDate = key => {
-  const date = new Date(`${key}T12:00:00.000Z`)
-  date.setUTCDate(date.getUTCDate() - 1)
-  return date.toISOString().slice(0, 10)
+const userLocks = new Map()
+
+async function withUserLock(userId, fn) {
+  const key = String(userId)
+  const prev = userLocks.get(key) || Promise.resolve()
+  let release
+  const current = new Promise(resolve => { release = resolve })
+  const chained = prev.catch(() => {}).then(() => current)
+  userLocks.set(key, chained)
+  await prev.catch(() => {})
+  try {
+    return await fn()
+  } finally {
+    release()
+    if (userLocks.get(key) === chained) userLocks.delete(key)
+  }
 }
 
 async function getRule(userId) {
   try {
-    return await MicroSavingsRule.findOneAndUpdate({ userId }, { $setOnInsert: { userId, ...defaults } }, { new: true, upsert: true, setDefaultsOnInsert: true })
+    return await MicroSavingsRule.findOneAndUpdate(
+      { userId },
+      { $setOnInsert: { userId, ...defaults } },
+      { new: true, upsert: true, setDefaultsOnInsert: true }
+    )
   } catch (error) {
     if (error.code === 11000) return MicroSavingsRule.findOne({ userId })
     throw error
@@ -25,17 +67,91 @@ async function getRule(userId) {
 }
 
 async function savingsTotals(userId) {
-  const [totals = {}] = await SavingsTransaction.aggregate([
-    { $match: { userId: new mongoose.Types.ObjectId(userId) } },
-    { $group: {
-      _id: null,
-      depositsMinor: { $sum: { $cond: [{ $eq: ['$type', 'deposit'] }, { $ifNull: ['$amountMinor', { $round: [{ $multiply: ['$amount', 100] }, 0] }] }, 0] } },
-      withdrawalsMinor: { $sum: { $cond: [{ $eq: ['$type', 'withdrawal'] }, { $ifNull: ['$amountMinor', { $round: [{ $multiply: ['$amount', 100] }, 0] }] }, 0] } },
-      manualDepositsMinor: { $sum: { $cond: [{ $and: [{ $eq: ['$type', 'deposit'] }, { $in: [{ $ifNull: ['$source', 'manual'] }, ['manual']] }] }, { $ifNull: ['$amountMinor', { $round: [{ $multiply: ['$amount', 100] }, 0] }] }, 0] } },
-      manualWithdrawalsMinor: { $sum: { $cond: [{ $and: [{ $eq: ['$type', 'withdrawal'] }, { $in: [{ $ifNull: ['$source', 'manual'] }, ['manual']] }] }, { $ifNull: ['$amountMinor', { $round: [{ $multiply: ['$amount', 100] }, 0] }] }, 0] } }
-    } }
+  const oid = new mongoose.Types.ObjectId(userId)
+  const amtExpr = { $ifNull: ['$amountMinor', { $round: [{ $multiply: ['$amount', 100] }, 0] }] }
+  const [totals = {}, bucketRows = []] = await Promise.all([
+    SavingsTransaction.aggregate([
+      { $match: { userId: oid } },
+      {
+        $group: {
+          _id: null,
+          depositsMinor: { $sum: { $cond: [{ $eq: ['$type', 'deposit'] }, amtExpr, 0] } },
+          withdrawalsMinor: { $sum: { $cond: [{ $eq: ['$type', 'withdrawal'] }, amtExpr, 0] } },
+          manualDepositsMinor: { $sum: { $cond: [{ $and: [{ $eq: ['$type', 'deposit'] }, { $in: [{ $ifNull: ['$source', 'manual'] }, ['manual']] }] }, amtExpr, 0] } },
+          manualWithdrawalsMinor: { $sum: { $cond: [{ $and: [{ $eq: ['$type', 'withdrawal'] }, { $in: [{ $ifNull: ['$source', 'manual'] }, ['manual']] }] }, amtExpr, 0] } },
+          streakActiveMinor: { $sum: { $cond: [{ $and: [{ $eq: ['$type', 'deposit'] }, { $eq: ['$source', 'streak_reward'] }, { $ne: ['$reversed', true] }] }, amtExpr, 0] } },
+          roundUpActiveMinor: { $sum: { $cond: [{ $and: [{ $eq: ['$type', 'deposit'] }, { $eq: ['$source', 'round_up'] }, { $ne: ['$reversed', true] }] }, amtExpr, 0] } }
+        }
+      }
+    ]).then(rows => rows[0] || {}),
+    SavingsTransaction.aggregate([
+      { $match: { userId: oid } },
+      {
+        $group: {
+          _id: { $ifNull: ['$bucket', 'General Savings'] },
+          depositsMinor: { $sum: { $cond: [{ $eq: ['$type', 'deposit'] }, amtExpr, 0] } },
+          withdrawalsMinor: { $sum: { $cond: [{ $eq: ['$type', 'withdrawal'] }, amtExpr, 0] } },
+          streakMinor: { $sum: { $cond: [{ $and: [{ $eq: ['$type', 'deposit'] }, { $eq: ['$source', 'streak_reward'] }, { $ne: ['$reversed', true] }] }, amtExpr, 0] } },
+          roundUpMinor: { $sum: { $cond: [{ $and: [{ $eq: ['$type', 'deposit'] }, { $eq: ['$source', 'round_up'] }, { $ne: ['$reversed', true] }] }, amtExpr, 0] } },
+          manualMinor: { $sum: { $cond: [{ $and: [{ $eq: ['$type', 'deposit'] }, { $eq: [{ $ifNull: ['$source', 'manual'] }, 'manual'] }] }, amtExpr, 0] } }
+        }
+      }
+    ])
   ])
-  return { balanceMinor: totals.depositsMinor - totals.withdrawalsMinor, manualBalanceMinor: totals.manualDepositsMinor - totals.manualWithdrawalsMinor }
+
+  const depositsMinor = totals.depositsMinor || 0
+  const withdrawalsMinor = totals.withdrawalsMinor || 0
+  const manualDepositsMinor = totals.manualDepositsMinor || 0
+  const manualWithdrawalsMinor = totals.manualWithdrawalsMinor || 0
+
+  return {
+    balanceMinor: Math.max(0, depositsMinor - withdrawalsMinor),
+    manualBalanceMinor: Math.max(0, manualDepositsMinor - manualWithdrawalsMinor),
+    streakActiveMinor: totals.streakActiveMinor || 0,
+    roundUpActiveMinor: totals.roundUpActiveMinor || 0,
+    buckets: bucketRows.map(row => ({
+      name: row._id || 'General Savings',
+      balanceMinor: Math.max(0, (row.depositsMinor || 0) - (row.withdrawalsMinor || 0)),
+      streakMinor: row.streakMinor || 0,
+      roundUpMinor: row.roundUpMinor || 0,
+      manualMinor: row.manualMinor || 0
+    }))
+  }
+}
+
+async function syncRuleBalances(userId, monthKey) {
+  const oid = new mongoose.Types.ObjectId(userId)
+  const amtExpr = { $ifNull: ['$amountMinor', { $round: [{ $multiply: ['$amount', 100] }, 0] }] }
+  const [agg = {}] = await SavingsTransaction.aggregate([
+    { $match: { userId: oid } },
+    {
+      $group: {
+        _id: null,
+        autoDepositsMinor: { $sum: { $cond: [{ $and: [{ $eq: ['$type', 'deposit'] }, { $in: ['$source', ['round_up', 'streak_reward']] }] }, amtExpr, 0] } },
+        autoWithdrawalsMinor: { $sum: { $cond: [{ $and: [{ $eq: ['$type', 'withdrawal'] }, { $eq: ['$source', 'adjustment'] }] }, amtExpr, 0] } },
+        monthlyActiveAutoMinor: { $sum: { $cond: [{ $and: [{ $eq: ['$type', 'deposit'] }, { $in: ['$source', ['round_up', 'streak_reward']] }, { $eq: ['$monthKey', monthKey] }, { $ne: ['$reversed', true] }] }, amtExpr, 0] } },
+        streakActiveMinor: { $sum: { $cond: [{ $and: [{ $eq: ['$type', 'deposit'] }, { $eq: ['$source', 'streak_reward'] }, { $ne: ['$reversed', true] }] }, amtExpr, 0] } }
+      }
+    }
+  ])
+
+  const automaticSavingsBalanceMinor = Math.max(0, (agg.autoDepositsMinor || 0) - (agg.autoWithdrawalsMinor || 0))
+  const monthlyAutoSavedMinor = Math.max(0, agg.monthlyActiveAutoMinor || 0)
+  const totalStreakSavingsMinor = Math.max(0, agg.streakActiveMinor || 0)
+
+  await MicroSavingsRule.updateOne(
+    { userId },
+    {
+      $set: {
+        capMonthKey: monthKey,
+        automaticSavingsBalanceMinor,
+        monthlyAutoSavedMinor,
+        totalStreakSavingsMinor
+      }
+    }
+  )
+
+  return { automaticSavingsBalanceMinor, monthlyAutoSavedMinor, totalStreakSavingsMinor }
 }
 
 async function availableCashMinor(userId, email) {
@@ -52,94 +168,202 @@ async function availableCashMinor(userId, email) {
 }
 
 async function saveEvent(event) {
-  try { return await MicroSavingsEvent.create(event) }
-  catch (error) {
-    if (error.code === 11000) return MicroSavingsEvent.findOne({ userId: event.userId, idempotencyKey: event.idempotencyKey })
+  try {
+    return await MicroSavingsEvent.create(event)
+  } catch (error) {
+    if (error.code === 11000) {
+      return MicroSavingsEvent.findOne({ userId: event.userId, idempotencyKey: event.idempotencyKey })
+    }
     throw error
   }
 }
 
-async function recordReversalEvent(userId, source, amountMinor, linkedTransactionId, ledgerKey) {
+async function recordReversalEvent(userId, source, amountMinor, linkedTransactionId, ledgerKey, localDateOverride = '', bucket = '') {
   const reversal = await SavingsTransaction.findOne({ userId, idempotencyKey: ledgerKey }).lean()
   if (!reversal) return
-  const localDate = localDateKey(new Date(), 'UTC')
+  const localDate = localDateOverride || localDateKey(new Date(), 'UTC')
   await saveEvent({
     userId,
     eventType: source === 'streak_reward' ? 'streak_reward' : 'round_up',
-    outcome: 'reversed', amountMinor, linkedTransactionId: linkedTransactionId || null,
-    savingsTransactionId: reversal._id, localDate, monthKey: localDate.slice(0, 7),
+    outcome: 'reversed',
+    amountMinor,
+    bucket,
+    linkedTransactionId: linkedTransactionId || null,
+    savingsTransactionId: reversal._id,
+    localDate,
+    monthKey: localDate.slice(0, 7),
     idempotencyKey: `reversal_event:${ledgerKey}`
   })
 }
 
-async function createAutomaticDeposit({ userId, email, rule, eventType, amountMinor, linkedTransactionId = null, localDate, idempotencyKey }) {
+async function evaluateSkipReason({ userId, email, rule, amountMinor, monthKey }) {
+  const synced = await syncRuleBalances(userId, monthKey)
+  const capMinor = minor(rule.monthlyCap)
+  const cashFloorMinor = minor(rule.cashSafetyFloor)
+  const [cash, savings] = await Promise.all([
+    availableCashMinor(userId, email),
+    savingsTotals(userId)
+  ])
+  const automaticSavingsMinor = synced.automaticSavingsBalanceMinor
+  return {
+    skipReason: getAutomaticSavingsSkipReasonDetailed({
+      amountMinor,
+      monthlyCapMinor: capMinor,
+      monthlySavedMinor: synced.monthlyAutoSavedMinor,
+      cashBalanceMinor: cash,
+      manualSavingsMinor: savings.manualBalanceMinor,
+      automaticSavingsMinor,
+      safetyFloorMinor: cashFloorMinor
+    }),
+    cash,
+    savings,
+    capMinor,
+    cashFloorMinor
+  }
+}
+
+async function createAutomaticDeposit({ userId, email, rule, eventType, amountMinor, linkedTransactionId = null, localDate, idempotencyKey, bucket = '', note = '', now = new Date() }) {
   const priorEvent = await MicroSavingsEvent.findOne({ userId, idempotencyKey }).lean()
-  if (priorEvent) return { outcome: priorEvent.outcome, reason: priorEvent.reason, amountMinor: priorEvent.amountMinor, savingsTransactionId: priorEvent.savingsTransactionId }
+  if (priorEvent) {
+    return {
+      outcome: priorEvent.outcome,
+      reason: priorEvent.reason,
+      amountMinor: priorEvent.amountMinor,
+      savingsTransactionId: priorEvent.savingsTransactionId
+    }
+  }
   const existing = await SavingsTransaction.findOne({ userId, idempotencyKey, reversed: { $ne: true } })
+  const monthKey = localMonthKey(now, rule.timezone)
+  const targetBucket = bucket || rule.savingsBucket || 'Short-Term Savings'
+
   if (existing) {
-    await saveEvent({ userId, eventType, outcome: 'deposited', amountMinor: existing.amountMinor ?? minor(existing.amount), linkedTransactionId, savingsTransactionId: existing._id, localDate, monthKey: localMonthKey(new Date(), rule.timezone), idempotencyKey })
+    await saveEvent({
+      userId,
+      eventType,
+      outcome: 'deposited',
+      amountMinor: existing.amountMinor ?? minor(existing.amount),
+      bucket: existing.bucket || targetBucket,
+      linkedTransactionId,
+      savingsTransactionId: existing._id,
+      localDate,
+      monthKey,
+      idempotencyKey
+    })
     return { outcome: 'deposited', amountMinor: existing.amountMinor ?? minor(existing.amount), savingsTransactionId: existing._id }
   }
 
-  const monthKey = localMonthKey(new Date(), rule.timezone)
-  let currentRule = await MicroSavingsRule.findOne({ userId }).lean()
-  if (!currentRule) currentRule = await getRule(userId)
-  if (currentRule.capMonthKey !== monthKey) {
-    await MicroSavingsRule.updateOne({ userId, capMonthKey: { $ne: monthKey } }, { $set: { capMonthKey: monthKey, monthlyAutoSavedMinor: 0 } })
-    currentRule = { ...currentRule, capMonthKey: monthKey, monthlyAutoSavedMinor: 0 }
-  }
-  const capMinor = minor(rule.monthlyCap)
-  const cashFloorMinor = minor(rule.cashSafetyFloor)
-  const cash = await availableCashMinor(userId, email)
-  const savings = await savingsTotals(userId)
-  const amount = amountMinor
-  let skipReason = getAutomaticSavingsSkipReason({ amountMinor: amount, monthlyCapMinor: capMinor, monthlySavedMinor: currentRule.monthlyAutoSavedMinor || 0, cashBalanceMinor: cash, manualSavingsMinor: savings.manualBalanceMinor, automaticSavingsMinor: Number(currentRule.automaticSavingsBalanceMinor || 0), safetyFloorMinor: cashFloorMinor })
+  const { skipReason, cash, savings, capMinor, cashFloorMinor } = await evaluateSkipReason({
+    userId,
+    email,
+    rule,
+    amountMinor,
+    monthKey
+  })
 
   if (skipReason) {
-    await saveEvent({ userId, eventType, outcome: 'skipped', amountMinor: amount, reason: skipReason, linkedTransactionId, localDate, monthKey, idempotencyKey })
-    return { outcome: 'skipped', reason: skipReason, amountMinor: amount }
+    await saveEvent({
+      userId,
+      eventType,
+      outcome: 'skipped',
+      amountMinor,
+      reason: skipReason,
+      bucket: targetBucket,
+      linkedTransactionId,
+      localDate,
+      monthKey,
+      idempotencyKey
+    })
+    return { outcome: 'skipped', reason: skipReason, amountMinor }
   }
 
-  const reserved = await MicroSavingsRule.findOneAndUpdate({
-    userId,
-    capMonthKey: monthKey,
-    $expr: {
-      $and: [
-        { $lte: [{ $add: ['$monthlyAutoSavedMinor', amount] }, capMinor] },
-        { $gte: [{ $subtract: [{ $subtract: [cash - savings.manualBalanceMinor, '$automaticSavingsBalanceMinor'] }, amount] }, cashFloorMinor] }
-      ]
-    }
-  }, { $inc: { monthlyAutoSavedMinor: amount, automaticSavingsBalanceMinor: amount } }, { new: true })
+  const reserved = await MicroSavingsRule.findOneAndUpdate(
+    {
+      userId,
+      capMonthKey: monthKey,
+      $expr: {
+        $and: [
+          { $lte: [{ $add: ['$monthlyAutoSavedMinor', amountMinor] }, capMinor] },
+          { $gte: [{ $subtract: [{ $subtract: [cash - savings.manualBalanceMinor, '$automaticSavingsBalanceMinor'] }, amountMinor] }, cashFloorMinor] }
+        ]
+      }
+    },
+    { $inc: { monthlyAutoSavedMinor: amountMinor, automaticSavingsBalanceMinor: amountMinor } },
+    { new: true }
+  )
 
   if (!reserved) {
-    const refreshed = await MicroSavingsRule.findOne({ userId }).lean()
-    skipReason = (refreshed?.monthlyAutoSavedMinor || 0) + amount > capMinor ? 'monthly_cap' : 'cash_safety_floor'
-    await saveEvent({ userId, eventType, outcome: 'skipped', amountMinor: amount, reason: skipReason, linkedTransactionId, localDate, monthKey, idempotencyKey })
-    return { outcome: 'skipped', reason: skipReason, amountMinor: amount }
+    const fallback = await evaluateSkipReason({ userId, email, rule, amountMinor, monthKey })
+    const reason = fallback.skipReason || 'cash_safety_floor'
+    await saveEvent({
+      userId,
+      eventType,
+      outcome: 'skipped',
+      amountMinor,
+      reason,
+      bucket: targetBucket,
+      linkedTransactionId,
+      localDate,
+      monthKey,
+      idempotencyKey
+    })
+    return { outcome: 'skipped', reason, amountMinor }
   }
 
   let saving
   try {
     saving = await SavingsTransaction.create({
-      userId, type: 'deposit', amount: amount / 100, amountMinor: amount, source: eventType,
-      linkedTransactionId, idempotencyKey, monthKey,
-      note: eventType === 'round_up' ? 'Automatic expense round-up' : 'Low-spend streak reward'
+      userId,
+      type: 'deposit',
+      amount: Number((amountMinor / 100).toFixed(2)),
+      amountMinor,
+      source: eventType,
+      bucket: targetBucket,
+      localDate,
+      linkedTransactionId,
+      idempotencyKey,
+      monthKey,
+      note: note || (eventType === 'round_up' ? 'Automatic expense round-up' : `Low-spending streak savings (${localDate})`)
     })
   } catch (error) {
-    await MicroSavingsRule.updateOne({ userId, capMonthKey: monthKey }, { $inc: { monthlyAutoSavedMinor: -amount, automaticSavingsBalanceMinor: -amount } })
+    await syncRuleBalances(userId, monthKey)
     if (error.code === 11000) {
-      const duplicate = await SavingsTransaction.findOne({ userId, idempotencyKey })
-      if (duplicate) {
-        if (duplicate.reversed) return { outcome: 'duplicate' }
-        await saveEvent({ userId, eventType, outcome: 'deposited', amountMinor: duplicate.amountMinor ?? minor(duplicate.amount), linkedTransactionId, savingsTransactionId: duplicate._id, localDate, monthKey, idempotencyKey })
+      const duplicate = eventType === 'streak_reward'
+        ? await SavingsTransaction.findOne({ userId, source: 'streak_reward', localDate, reversed: { $ne: true } })
+        : await SavingsTransaction.findOne({ userId, idempotencyKey })
+      if (duplicate && !duplicate.reversed) {
+        await saveEvent({
+          userId,
+          eventType,
+          outcome: 'deposited',
+          amountMinor: duplicate.amountMinor ?? minor(duplicate.amount),
+          bucket: duplicate.bucket || targetBucket,
+          linkedTransactionId,
+          savingsTransactionId: duplicate._id,
+          localDate,
+          monthKey,
+          idempotencyKey
+        })
         return { outcome: 'deposited', amountMinor: duplicate.amountMinor ?? minor(duplicate.amount), savingsTransactionId: duplicate._id }
       }
       return { outcome: 'duplicate' }
     }
     throw error
   }
-  await saveEvent({ userId, eventType, outcome: 'deposited', amountMinor: amount, linkedTransactionId, savingsTransactionId: saving._id, localDate, monthKey, idempotencyKey })
-  return { outcome: 'deposited', amountMinor: amount, savingsTransactionId: saving._id }
+
+  await syncRuleBalances(userId, monthKey)
+  await saveEvent({
+    userId,
+    eventType,
+    outcome: 'deposited',
+    amountMinor,
+    bucket: targetBucket,
+    linkedTransactionId,
+    savingsTransactionId: saving._id,
+    localDate,
+    monthKey,
+    idempotencyKey
+  })
+  return { outcome: 'deposited', amountMinor, savingsTransactionId: saving._id }
 }
 
 async function roundUpExpense(userId, email, rule, transaction) {
@@ -150,231 +374,581 @@ async function roundUpExpense(userId, email, rule, transaction) {
   if (!amountMinor) {
     return { outcome: 'skipped', reason: 'no_round_up', amountMinor: 0 }
   }
-  return createAutomaticDeposit({ userId, email, rule, eventType: 'round_up', amountMinor, linkedTransactionId: transaction._id, localDate, idempotencyKey })
+  return createAutomaticDeposit({
+    userId,
+    email,
+    rule,
+    eventType: 'round_up',
+    amountMinor,
+    linkedTransactionId: transaction._id,
+    localDate,
+    idempotencyKey,
+    bucket: rule.savingsBucket || 'Short-Term Savings'
+  })
 }
 
-async function reverseRoundUps(userId, transactionId, activeSavingRows) {
+async function reverseRoundUps(userId, transactionId, activeSavingRows, rule) {
+  const monthKey = localMonthKey(new Date(), rule?.timezone || 'Asia/Kolkata')
   for (const saving of activeSavingRows) {
     const idempotencyKey = `round_up_reversal:${saving._id}`
     const alreadyReversed = await SavingsTransaction.exists({ userId, idempotencyKey })
-    if (alreadyReversed) {
-      const marked = await SavingsTransaction.updateOne({ _id: saving._id, reversed: { $ne: true } }, { $set: { reversed: true } })
-      if (marked.modifiedCount) await MicroSavingsRule.updateOne({ userId }, { $inc: { automaticSavingsBalanceMinor: -(saving.amountMinor ?? minor(saving.amount)) } })
-      await recordReversalEvent(userId, 'round_up', saving.amountMinor ?? minor(saving.amount), transactionId, idempotencyKey)
-      continue
-    }
     const amountMinor = saving.amountMinor ?? minor(saving.amount)
-    try {
-      const reversal = await SavingsTransaction.create({ userId, type: 'withdrawal', amount: amountMinor / 100, amountMinor, source: 'adjustment', linkedTransactionId: transactionId, idempotencyKey, monthKey: saving.monthKey || '' , note: 'Round-up reversed after expense change' })
-      const marked = await SavingsTransaction.updateOne({ _id: saving._id, reversed: { $ne: true } }, { $set: { reversed: true } })
-      if (marked.modifiedCount) await MicroSavingsRule.updateOne({ userId }, { $inc: { automaticSavingsBalanceMinor: -amountMinor } })
-      await recordReversalEvent(userId, 'round_up', amountMinor, transactionId, idempotencyKey)
-    } catch (error) {
-      if (error.code === 11000) {
-        const marked = await SavingsTransaction.updateOne({ _id: saving._id, reversed: { $ne: true } }, { $set: { reversed: true } })
-        if (marked.modifiedCount) await MicroSavingsRule.updateOne({ userId }, { $inc: { automaticSavingsBalanceMinor: -(saving.amountMinor ?? minor(saving.amount)) } })
-        await recordReversalEvent(userId, 'round_up', saving.amountMinor ?? minor(saving.amount), transactionId, idempotencyKey)
-      } else throw error
+    if (!alreadyReversed) {
+      try {
+        await SavingsTransaction.create({
+          userId,
+          type: 'withdrawal',
+          amount: Number((amountMinor / 100).toFixed(2)),
+          amountMinor,
+          source: 'adjustment',
+          bucket: saving.bucket || rule?.savingsBucket || 'Short-Term Savings',
+          localDate: saving.localDate || '',
+          linkedTransactionId: transactionId,
+          idempotencyKey,
+          monthKey: saving.monthKey || '',
+          note: 'Round-up reversed after expense change'
+        })
+      } catch (error) {
+        if (error.code !== 11000) throw error
+      }
     }
+    await SavingsTransaction.updateOne({ _id: saving._id, reversed: { $ne: true } }, { $set: { reversed: true } })
+    await recordReversalEvent(userId, 'round_up', amountMinor, transactionId, idempotencyKey, saving.localDate || '', saving.bucket || '')
   }
+  await syncRuleBalances(userId, monthKey)
 }
 
-async function reverseStreakReward(userId, saving) {
+async function reverseStreakReward(userId, saving, rule) {
   const ledgerKey = `streak_reward_reversal:${saving._id}`
   const existing = await SavingsTransaction.exists({ userId, idempotencyKey: ledgerKey })
   const amountMinor = saving.amountMinor ?? minor(saving.amount)
+  const monthKey = localMonthKey(new Date(), rule?.timezone || 'Asia/Kolkata')
   if (!existing) {
     try {
-      await SavingsTransaction.create({ userId, type: 'withdrawal', amount: amountMinor / 100, amountMinor, source: 'adjustment', idempotencyKey: ledgerKey, monthKey: saving.monthKey || '', note: 'Streak reward reversed after expense change' })
-    } catch (error) { if (error.code !== 11000) throw error }
-  }
-  const marked = await SavingsTransaction.updateOne({ _id: saving._id, reversed: { $ne: true } }, { $set: { reversed: true } })
-  if (marked.modifiedCount) await MicroSavingsRule.updateOne({ userId }, { $inc: { automaticSavingsBalanceMinor: -amountMinor } })
-  await recordReversalEvent(userId, 'streak_reward', amountMinor, null, ledgerKey)
-}
-
-async function localExpenseTotals(userId, timeZone, startDate, endDate) {
-  const start = new Date(`${startDate}T00:00:00.000Z`)
-  start.setUTCDate(start.getUTCDate() - 1)
-  const end = new Date(`${endDate}T23:59:59.999Z`)
-  end.setUTCDate(end.getUTCDate() + 1)
-  const transactions = await Transaction.find({ userId, type: 'expense', category: { $ne: 'Savings' }, transactionDate: { $gte: start, $lte: end }, $or: [{ paymentStatus: 'paid' }, { paymentStatus: { $exists: false } }] }).select('amountMinor transactionDate').lean()
-  const totals = new Map()
-  for (const transaction of transactions) {
-    const date = localDateKey(new Date(transaction.transactionDate), timeZone)
-    totals.set(date, (totals.get(date) || 0) + transaction.amountMinor)
-  }
-  return totals
-}
-
-async function reconcileStreakHistory(userId, email, rule, transactions = []) {
-  if (!rule.streakRewardsEnabled || !rule.lastEvaluatedLocalDate) return
-  const affectedDates = new Set(transactions.filter(item => item?.type === 'expense').map(item => localDateKey(new Date(item.transactionDate), rule.timezone)).filter(date => date <= rule.lastEvaluatedLocalDate))
-  if (!affectedDates.size) return
-  const rewards = await SavingsTransaction.find({ userId, source: 'streak_reward', reversed: { $ne: true } }).lean()
-  for (const reward of rewards) {
-    const [, start, milestone] = String(reward.idempotencyKey || '').match(/^streak_reward:(\d{4}-\d{2}-\d{2}):(\d{4}-\d{2}-\d{2})$/) || []
-    if (!start || !milestone || ![...affectedDates].some(date => date >= start && date <= milestone)) continue
-    let expected = start
-    for (let day = 1; day < rule.streakDays; day += 1) expected = nextLocalDate(expected)
-    const totals = await localExpenseTotals(userId, rule.timezone, start, milestone)
-    let date = start
-    let stillQualifies = true
-    for (let day = 0; day < rule.streakDays && date <= milestone; day += 1) {
-      if ((totals.get(date) || 0) > minor(rule.dailySpendLimit)) stillQualifies = false
-      date = nextLocalDate(date)
+      await SavingsTransaction.create({
+        userId,
+        type: 'withdrawal',
+        amount: Number((amountMinor / 100).toFixed(2)),
+        amountMinor,
+        source: 'adjustment',
+        bucket: saving.bucket || rule?.savingsBucket || 'Short-Term Savings',
+        localDate: saving.localDate || '',
+        idempotencyKey: ledgerKey,
+        monthKey: saving.monthKey || '',
+        note: 'Streak reward adjusted after expense change'
+      })
+    } catch (error) {
+      if (error.code !== 11000) throw error
     }
-    if (!stillQualifies || expected !== milestone || date <= milestone) await reverseStreakReward(userId, reward)
   }
-
-  const cutoff = previousLocalDate(new Date(Date.now() - 370 * 86400000).toISOString().slice(0, 10))
-  const totals = await localExpenseTotals(userId, rule.timezone, cutoff, rule.lastEvaluatedLocalDate)
-  let cursor = rule.lastEvaluatedLocalDate
-  let currentStreak = 0
-  let streakStartLocalDate = ''
-  while (cursor >= cutoff && currentStreak < 90) {
-    if ((totals.get(cursor) || 0) > minor(rule.dailySpendLimit)) break
-    currentStreak += 1
-    streakStartLocalDate = cursor
-    cursor = previousLocalDate(cursor)
-  }
-  const hasRewardForCurrentStreak = streakStartLocalDate && await SavingsTransaction.exists({ userId, source: 'streak_reward', idempotencyKey: { $regex: `^streak_reward:${streakStartLocalDate}:` } })
-  await MicroSavingsRule.updateOne({ userId }, { $set: {
-    currentStreak,
-    streakStartLocalDate,
-    lastRewardedStreakStart: hasRewardForCurrentStreak ? streakStartLocalDate : (rule.lastRewardedStreakStart === streakStartLocalDate ? rule.lastRewardedStreakStart : '')
-  } })
+  await SavingsTransaction.updateOne({ _id: saving._id, reversed: { $ne: true } }, { $set: { reversed: true } })
+  await recordReversalEvent(userId, 'streak_reward', amountMinor, null, ledgerKey, saving.localDate || '', saving.bucket || '')
+  await syncRuleBalances(userId, monthKey)
 }
 
-async function reconcileExpense(userId, email, transaction, previous = null) {
+function extractSavingLocalDate(saving) {
+  if (saving.localDate) return saving.localDate
+  const match = String(saving.idempotencyKey || '').match(/^streak_(?:reward|daily):(?:\d{4}-\d{2}-\d{2}:)?(\d{4}-\d{2}-\d{2})/)
+  return match?.[1] || ''
+}
+
+async function syncStreakStateLocked(userId, email, now = new Date()) {
+  const oid = new mongoose.Types.ObjectId(userId)
   const rule = await getRule(userId)
-  const oldRows = await SavingsTransaction.find({ userId, linkedTransactionId: transaction._id, source: 'round_up', reversed: { $ne: true } }).lean()
-  const targetMinor = rule.roundUpsEnabled && isPaidExpense(transaction) ? calculateRoundUpMinor(transaction.amountMinor, rule.roundUpIncrement) : 0
-  const keep = targetMinor ? oldRows.find(row => (row.amountMinor ?? minor(row.amount)) === targetMinor) : null
-  const staleRows = oldRows.filter(row => !keep || String(row._id) !== String(keep._id))
-  if (staleRows.length) await reverseRoundUps(userId, transaction._id, staleRows)
-  const roundUp = targetMinor && !keep ? await roundUpExpense(userId, email, rule, transaction) : null
-  if (previous) await reconcileStreakHistory(userId, email, rule, [previous, transaction])
-  return roundUp
-}
+  const timeZone = rule.timezone || 'Asia/Kolkata'
+  const today = localDateKey(now, timeZone)
+  const monthKey = localMonthKey(now, timeZone)
+  const queryCutoff = new Date(now.getTime() + 36 * 3600 * 1000)
 
-async function evaluateStreak(userId, email, rule, now = new Date()) {
-  if (!rule.streakRewardsEnabled) return []
-  const rewards = []
-  const today = localDateKey(now, rule.timezone)
-  const yesterday = previousLocalDate(today)
-  if (!rule.lastEvaluatedLocalDate) {
-    await MicroSavingsRule.updateOne({ userId, lastEvaluatedLocalDate: '' }, { $set: { lastEvaluatedLocalDate: yesterday, currentStreak: 0, streakStartLocalDate: '' } })
-    return rewards
-  }
-  const earliest = new Date(Date.now() - 370 * 86400000)
-  const expenseRows = await Transaction.find({ userId, type: 'expense', category: { $ne: 'Savings' }, transactionDate: { $gte: earliest, $lte: now }, $or: [{ paymentStatus: 'paid' }, { paymentStatus: { $exists: false } }] }).select('amountMinor transactionDate').lean()
-  const byDate = new Map()
+  const [expenseRows, existingStreakDays, profile] = await Promise.all([
+    Transaction.find({
+      userId: oid,
+      type: 'expense',
+      category: { $ne: 'Savings' },
+      transactionDate: { $lte: queryCutoff },
+      $or: [{ paymentStatus: 'paid' }, { paymentStatus: { $exists: false } }]
+    }).select('amountMinor transactionDate').lean(),
+    StreakDay.find({ userId: oid }).lean(),
+    Profile.findOne({ $or: [{ userId: oid }, { email }] }).select('allowance stipend fixedBills savingsGoal openingBalance').lean()
+  ])
+
+  const spendByDate = new Map()
+  const hasExpensesDates = new Set()
   for (const row of expenseRows) {
-    const date = localDateKey(new Date(row.transactionDate), rule.timezone)
-    byDate.set(date, (byDate.get(date) || 0) + row.amountMinor)
+    if (!Number.isSafeInteger(row.amountMinor) || row.amountMinor <= 0) continue
+    const d = localDateKey(new Date(row.transactionDate), timeZone)
+    if (d > today) continue
+    hasExpensesDates.add(d)
+    spendByDate.set(d, (spendByDate.get(d) || 0) + row.amountMinor)
   }
 
-  let state = { lastEvaluatedLocalDate: rule.lastEvaluatedLocalDate, currentStreak: rule.currentStreak || 0, streakStartLocalDate: rule.streakStartLocalDate || '', lastRewardedStreakStart: rule.lastRewardedStreakStart || '' }
-  let cursor = nextLocalDate(state.lastEvaluatedLocalDate)
-  if (cursor < previousLocalDate(new Date(Date.now() - 365 * 86400000).toISOString().slice(0, 10))) {
-    cursor = previousLocalDate(yesterday)
-    state = { ...state, currentStreak: 0, streakStartLocalDate: '' }
+  const existingByDate = new Map(existingStreakDays.map(item => [item.localDate, item]))
+  const candidateDates = new Set([...hasExpensesDates])
+  for (const item of existingStreakDays) {
+    if (item.localDate <= today && item.finalized) candidateDates.add(item.localDate)
   }
-  for (let processed = 0; cursor <= yesterday && processed < 366; processed += 1) {
-    state = advanceLowSpendStreak(state, cursor, byDate.get(cursor) || 0, minor(rule.dailySpendLimit), rule.streakDays)
-    if (state.rewardDue) {
-      const idempotencyKey = `streak_reward:${state.streakStartLocalDate}:${cursor}`
-      rewards.push(await createAutomaticDeposit({ userId, email, rule, eventType: 'streak_reward', amountMinor: minor(rule.streakReward), localDate: cursor, idempotencyKey }))
-    }
-    const updated = await MicroSavingsRule.findOneAndUpdate({ userId, lastEvaluatedLocalDate: rule.lastEvaluatedLocalDate }, { $set: state }, { new: true })
-    if (!updated) {
-      rule = await MicroSavingsRule.findOne({ userId }).lean()
-      return evaluateStreak(userId, email, rule, now)
-    }
-    rule = updated.toObject()
-    state = { lastEvaluatedLocalDate: rule.lastEvaluatedLocalDate, currentStreak: rule.currentStreak, streakStartLocalDate: rule.streakStartLocalDate, lastRewardedStreakStart: rule.lastRewardedStreakStart }
-    cursor = nextLocalDate(state.lastEvaluatedLocalDate)
+
+  const dayRecords = [...candidateDates].map(localDate => ({
+    localDate,
+    spendMinor: spendByDate.get(localDate) || 0,
+    hasExpenses: hasExpensesDates.has(localDate),
+    finalized: Boolean(existingByDate.get(localDate)?.finalized)
+  }))
+
+  const timeline = computeStreakTimeline({ today, dayRecords, rule, profile })
+
+  if (!rule.streakRewardsEnabled) {
+    return { rule: rule.toObject ? rule.toObject() : rule, timeline, profile, rewards: [] }
   }
-  return rewards
+
+  const rewards = []
+  const timelineMap = new Map(timeline.days.map(day => [day.localDate, day]))
+
+  // 1. Reverse stale or invalidated streak rewards
+  const activeDeposits = await SavingsTransaction.find({ userId: oid, source: 'streak_reward', reversed: { $ne: true } }).lean()
+  for (const saving of activeDeposits) {
+    const dayKey = extractSavingLocalDate(saving)
+    const day = timelineMap.get(dayKey)
+    const existingAmt = saving.amountMinor ?? minor(saving.amount)
+    if (!day || !day.qualified || day.eligibleSavingsMinor === 0 || existingAmt !== day.eligibleSavingsMinor) {
+      await reverseStreakReward(userId, saving, rule)
+    }
+  }
+
+  // 2. Reconcile deposits & StreakDay documents
+  const remainingActive = await SavingsTransaction.find({ userId: oid, source: 'streak_reward', reversed: { $ne: true } }).lean()
+  const activeByDate = new Map()
+  for (const saving of remainingActive) {
+    const dayKey = extractSavingLocalDate(saving)
+    if (dayKey) activeByDate.set(dayKey, saving)
+  }
+
+  const bulkOps = []
+  for (const day of timeline.days) {
+    const existingDay = existingByDate.get(day.localDate)
+    const activeSaving = activeByDate.get(day.localDate)
+    let savingsDepositedMinor = 0
+    let savingsStatus = 'none'
+    let skipReason = ''
+
+    if (day.eligibleSavingsMinor > 0) {
+      if (activeSaving) {
+        savingsDepositedMinor = activeSaving.amountMinor ?? minor(activeSaving.amount)
+        savingsStatus = 'deposited'
+      } else {
+        const { skipReason: previewSkip } = await evaluateSkipReason({
+          userId,
+          email,
+          rule,
+          amountMinor: day.eligibleSavingsMinor,
+          monthKey
+        })
+        if (
+          previewSkip &&
+          existingDay?.savingsStatus === 'skipped' &&
+          existingDay?.eligibleSavingsMinor === day.eligibleSavingsMinor &&
+          existingDay?.skipReason === previewSkip
+        ) {
+          savingsStatus = 'skipped'
+          skipReason = previewSkip
+        } else {
+          const priorCount = await SavingsTransaction.countDocuments({ userId: oid, source: 'streak_reward', localDate: day.localDate })
+          const priorSkipCount = await MicroSavingsEvent.countDocuments({ userId: oid, eventType: 'streak_reward', localDate: day.localDate })
+          const revision = priorCount + priorSkipCount + 1
+          const idempotencyKey = `streak_daily:${day.localDate}:v${revision}`
+          const result = await createAutomaticDeposit({
+            userId,
+            email,
+            rule,
+            eventType: 'streak_reward',
+            amountMinor: day.eligibleSavingsMinor,
+            localDate: day.localDate,
+            idempotencyKey,
+            bucket: rule.savingsBucket || 'Short-Term Savings',
+            note: `Low-spending streak savings (${day.localDate})`,
+            now
+          })
+          rewards.push({ localDate: day.localDate, ...result })
+          if (result.outcome === 'deposited') {
+            savingsDepositedMinor = result.amountMinor
+            savingsStatus = 'deposited'
+          } else if (result.outcome === 'skipped') {
+            savingsStatus = 'skipped'
+            skipReason = result.reason || ''
+          }
+        }
+      }
+    } else if (day.qualified && day.eligibleSavingsMinor === 0) {
+      skipReason = rule.rewardMode === 'milestone' ? '' : 'zero_surplus'
+    } else if (existingDay?.savingsDepositedMinor > 0) {
+      savingsStatus = 'reversed'
+    }
+
+    bulkOps.push({
+      updateOne: {
+        filter: { userId: oid, localDate: day.localDate },
+        update: {
+          $set: {
+            spendMinor: day.spendMinor,
+            thresholdMinor: day.thresholdMinor,
+            finalized: day.finalized,
+            hasExpenses: day.hasExpenses,
+            qualified: day.qualified,
+            eligibleSavingsMinor: day.eligibleSavingsMinor,
+            savingsDepositedMinor,
+            savingsStatus,
+            skipReason,
+            streakCountOnDay: day.streakCountOnDay,
+            lastEvaluatedAt: now
+          }
+        },
+        upsert: true
+      }
+    })
+  }
+
+  // Clear unfinalized StreakDay entries whose expenses were completely removed
+  for (const staleDay of existingStreakDays) {
+    if (staleDay.localDate <= today && !timelineMap.has(staleDay.localDate)) {
+      bulkOps.push({
+        updateOne: {
+          filter: { userId: oid, localDate: staleDay.localDate },
+          update: {
+            $set: {
+              spendMinor: 0,
+              hasExpenses: false,
+              qualified: false,
+              eligibleSavingsMinor: 0,
+              savingsDepositedMinor: 0,
+              savingsStatus: staleDay.savingsDepositedMinor > 0 ? 'reversed' : 'none',
+              skipReason: '',
+              streakCountOnDay: 0,
+              lastEvaluatedAt: now
+            }
+          }
+        }
+      })
+    }
+  }
+
+  if (bulkOps.length) await StreakDay.bulkWrite(bulkOps)
+
+  const synced = await syncRuleBalances(userId, monthKey)
+  const updatedRule = await MicroSavingsRule.findOneAndUpdate(
+    { userId: oid },
+    {
+      $set: {
+        currentStreak: timeline.currentStreak,
+        longestStreak: timeline.longestStreak,
+        streakStartLocalDate: timeline.streakStartLocalDate,
+        lastQualifyingLocalDate: timeline.lastQualifyingLocalDate,
+        lastEvaluatedLocalDate: today,
+        totalQualifyingDays: timeline.totalQualifyingDays,
+        totalStreakSavingsMinor: synced.totalStreakSavingsMinor
+      }
+    },
+    { new: true }
+  ).lean()
+
+  return { rule: updatedRule, timeline, profile, rewards }
 }
 
 function validateSettings(input) {
-  const fields = { roundUpsEnabled: value => typeof value === 'boolean', streakRewardsEnabled: value => typeof value === 'boolean', roundUpIncrement: value => Number.isInteger(value) && value >= 2 && value <= 1000, dailySpendLimit: value => Number.isFinite(value) && value >= 0 && value <= 10000000, streakDays: value => Number.isInteger(value) && value >= 2 && value <= 90, streakReward: value => Number.isFinite(value) && value >= 1 && value <= 1000000, monthlyCap: value => Number.isFinite(value) && value >= 0 && value <= 10000000, cashSafetyFloor: value => Number.isFinite(value) && value >= 0 && value <= 10000000, timezone: value => typeof value === 'string' && value.length <= 80 && (() => { try { new Intl.DateTimeFormat('en-US', { timeZone: value }); return true } catch { return false } })() }
+  const validTimezone = value => typeof value === 'string' && value.length > 0 && value.length <= 80 && (() => {
+    try { new Intl.DateTimeFormat('en-US', { timeZone: value }); return true } catch { return false }
+  })()
+
+  const fields = {
+    roundUpsEnabled: value => typeof value === 'boolean',
+    streakRewardsEnabled: value => typeof value === 'boolean',
+    roundUpIncrement: value => Number.isInteger(value) && value >= 2 && value <= 1000,
+    limitMode: value => ['safe_to_spend_percent', 'custom'].includes(value),
+    thresholdPercent: value => Number.isFinite(value) && value >= 10 && value <= 100,
+    dailySpendLimit: value => Number.isFinite(value) && value >= 0 && value <= 10000000,
+    rewardMode: value => ['daily_surplus', 'milestone'].includes(value),
+    streakDays: value => Number.isInteger(value) && value >= 2 && value <= 90,
+    streakReward: value => Number.isFinite(value) && value >= 1 && value <= 1000000,
+    savingsBucket: value => typeof value === 'string' && value.trim().length >= 1 && value.trim().length <= 60,
+    monthlyCap: value => Number.isFinite(value) && value >= 0 && value <= 10000000,
+    cashSafetyFloor: value => Number.isFinite(value) && value >= 0 && value <= 10000000,
+    timezone: validTimezone
+  }
   const changes = {}
   for (const [field, value] of Object.entries(input || {})) {
     if (!fields[field]) throw Object.assign(new Error(`Unsupported setting: ${field}.`), { status: 400 })
-    const normalized = field === 'timezone' ? value : value
+    const normalized = field === 'savingsBucket' && typeof value === 'string' ? value.trim() : value
     if (!fields[field](normalized)) throw Object.assign(new Error(`Enter a valid ${field}.`), { status: 400 })
     changes[field] = normalized
   }
   return changes
 }
 
+function buildFeedback({ rule, timeline, todayDay, effectiveDailyLimit }) {
+  if (!rule.streakRewardsEnabled) {
+    return 'Enable low-spend streak rewards to start tracking qualifying days and automatic savings.'
+  }
+  if (timeline.todayStatus === 'qualified') {
+    const parts = ['Great! You completed a low-spending day.']
+    if (timeline.currentStreak >= 2) parts.push(`Your current low-spending streak is ${timeline.currentStreak} days!`)
+    if (todayDay?.savingsDepositedMinor > 0) {
+      parts.push(`You saved ₹${Number((todayDay.savingsDepositedMinor / 100).toFixed(2))} through your low-spending streak.`)
+    } else if (todayDay?.savingsStatus === 'skipped' && todayDay?.skipReason) {
+      parts.push(`Savings skipped (${todayDay.skipReason.replaceAll('_', ' ')}).`)
+    }
+    return parts.join(' ')
+  }
+  if (timeline.streakReset) {
+    return 'Your streak has reset. Start a new one today!'
+  }
+  if (timeline.currentStreak > 0) {
+    return `Your current low-spending streak is ${timeline.currentStreak} day${timeline.currentStreak === 1 ? '' : 's'}! Spend ₹${effectiveDailyLimit.toLocaleString('en-IN', { maximumFractionDigits: 2 })} or less today (or finalize today) to extend it.`
+  }
+  return `Stay at or under ₹${effectiveDailyLimit.toLocaleString('en-IN', { maximumFractionDigits: 2 })} today to start a low-spending streak.`
+}
+
 export const microSavingsService = {
   async updateRules(userId, input, email) {
-    const changes = validateSettings(input)
-    const current = await getRule(userId)
-    if (changes.streakRewardsEnabled && !current.streakRewardsEnabled) {
-      const today = localDateKey(new Date(), changes.timezone || current.timezone)
-      changes.lastEvaluatedLocalDate = previousLocalDate(today)
-      changes.currentStreak = 0
-      changes.streakStartLocalDate = ''
-    }
-    await MicroSavingsRule.findOneAndUpdate({ userId }, { $set: changes }, { new: true, runValidators: true })
+    await withUserLock(userId, async () => {
+      const changes = validateSettings(input)
+      await getRule(userId)
+      await MicroSavingsRule.findOneAndUpdate({ userId }, { $set: changes }, { new: true, runValidators: true })
+      await syncStreakStateLocked(userId, email)
+    })
     return this.getStatus(userId, email)
   },
-  async onTransactionCreated(userId, email, transaction) {
-    const rule = await getRule(userId)
-    const [roundUp, streakRewards] = await Promise.all([
-      roundUpExpense(userId, email, rule, transaction),
-      evaluateStreak(userId, email, rule)
-    ])
-    await reconcileStreakHistory(userId, email, rule, [transaction])
-    return { roundUp, streakRewards }
-  },
-  async reconcileExpense(userId, email, transaction, previous) { return reconcileExpense(userId, email, transaction, previous) },
-  async getStatus(userId, email) {
-    let rule = await getRule(userId)
-    await evaluateStreak(userId, email, rule)
-    rule = await MicroSavingsRule.findOne({ userId }).lean()
-    const now = new Date()
-    const monthKey = localMonthKey(now, rule.timezone)
-    const [savings, activity, events] = await Promise.all([
-      savingsTotals(userId),
-      SavingsTransaction.find({ userId, source: { $in: ['round_up', 'streak_reward', 'adjustment'] } }).sort({ createdAt: -1 }).limit(20).populate('linkedTransactionId', 'description merchant transactionDate').lean(),
-      MicroSavingsEvent.find({ userId }).sort({ createdAt: -1 }).limit(20).populate('linkedTransactionId', 'description merchant transactionDate').lean()
-    ])
-    let streak = { current: rule.currentStreak, required: rule.streakDays, startDate: rule.streakStartLocalDate, lastEvaluatedDate: rule.lastEvaluatedLocalDate }
-    if (rule.streakRewardsEnabled) {
-      const today = localDateKey(now, rule.timezone)
-      const nearbyExpenses = await Transaction.find({
-        userId, type: 'expense', category: { $ne: 'Savings' },
-        transactionDate: { $gte: new Date(now.getTime() - 36 * 60 * 60 * 1000), $lte: new Date(now.getTime() + 36 * 60 * 60 * 1000) },
-        $or: [{ paymentStatus: 'paid' }, { paymentStatus: { $exists: false } }]
-      }).select('amountMinor transactionDate').lean()
-      const todaySpendMinor = nearbyExpenses.reduce((sum, item) => localDateKey(new Date(item.transactionDate), rule.timezone) === today ? sum + item.amountMinor : sum, 0)
-      const todayQualifies = todaySpendMinor <= minor(rule.dailySpendLimit)
-      const current = todayQualifies ? (rule.currentStreak || 0) + 1 : 0
-      streak = {
-        ...streak,
-        current,
-        nextRewardIn: Math.max(0, rule.streakDays - current),
-        todaySpend: todaySpendMinor / 100,
-        todayQualifies,
-        rewardPending: current >= rule.streakDays && rule.lastRewardedStreakStart !== rule.streakStartLocalDate
+
+  async finalizeDay(userId, email, localDateInput = '', now = new Date()) {
+    await withUserLock(userId, async () => {
+      const rule = await getRule(userId)
+      const timeZone = rule.timezone || 'Asia/Kolkata'
+      const today = localDateKey(now, timeZone)
+      const targetDate = localDateInput ? String(localDateInput).trim() : today
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(targetDate)) {
+        throw Object.assign(new Error('Enter a valid date in YYYY-MM-DD format.'), { status: 400 })
       }
-    } else {
-      streak.nextRewardIn = Math.max(0, rule.streakDays - (rule.currentStreak || 0))
-    }
-    return {
-      rules: { roundUpsEnabled: rule.roundUpsEnabled, roundUpIncrement: rule.roundUpIncrement, streakRewardsEnabled: rule.streakRewardsEnabled, dailySpendLimit: rule.dailySpendLimit, streakDays: rule.streakDays, streakReward: rule.streakReward, monthlyCap: rule.monthlyCap, cashSafetyFloor: rule.cashSafetyFloor, timezone: rule.timezone },
-      savingsBalance: savings.balanceMinor / 100,
-      monthlyAutomaticSavings: (rule.capMonthKey === monthKey ? rule.monthlyAutoSavedMinor : 0) / 100,
-      monthlyCapRemaining: Math.max(0, minor(rule.monthlyCap) - (rule.capMonthKey === monthKey ? rule.monthlyAutoSavedMinor : 0)) / 100,
-      streak,
-      activity: activity.map(item => ({ ...item, amount: item.amountMinor != null ? item.amountMinor / 100 : item.amount })),
-      events
-    }
+      if (targetDate > today) {
+        throw Object.assign(new Error('Future dates cannot be finalized.'), { status: 400 })
+      }
+      await StreakDay.findOneAndUpdate(
+        { userId, localDate: targetDate },
+        { $set: { finalized: true, lastEvaluatedAt: now } },
+        { upsert: true, new: true }
+      )
+      await syncStreakStateLocked(userId, email, now)
+    })
+    return this.getStatus(userId, email, now)
+  },
+
+  async onTransactionCreated(userId, email, transaction, now = new Date()) {
+    return withUserLock(userId, async () => {
+      const rule = await getRule(userId)
+      const roundUp = await roundUpExpense(userId, email, rule, transaction)
+      const streakSync = await syncStreakStateLocked(userId, email, now)
+      return {
+        roundUp,
+        streakRewards: streakSync.rewards,
+        streak: {
+          current: streakSync.timeline.currentStreak,
+          longest: streakSync.timeline.longestStreak,
+          todayStatus: streakSync.timeline.todayStatus,
+          streakReset: streakSync.timeline.streakReset
+        }
+      }
+    })
+  },
+
+  async reconcileExpense(userId, email, transaction, previous = null, now = new Date()) {
+    return withUserLock(userId, async () => {
+      const rule = await getRule(userId)
+      let roundUp = null
+      if (transaction?._id) {
+        const oldRows = await SavingsTransaction.find({ userId, linkedTransactionId: transaction._id, source: 'round_up', reversed: { $ne: true } }).lean()
+        const targetMinor = rule.roundUpsEnabled && isPaidExpense(transaction) ? calculateRoundUpMinor(transaction.amountMinor, rule.roundUpIncrement) : 0
+        const keep = targetMinor ? oldRows.find(row => (row.amountMinor ?? minor(row.amount)) === targetMinor) : null
+        const staleRows = oldRows.filter(row => !keep || String(row._id) !== String(keep._id))
+        if (staleRows.length) await reverseRoundUps(userId, transaction._id, staleRows, rule)
+        roundUp = targetMinor && !keep ? await roundUpExpense(userId, email, rule, transaction) : null
+      }
+      const streakSync = await syncStreakStateLocked(userId, email, now)
+      return {
+        roundUp,
+        streakRewards: streakSync.rewards,
+        streak: {
+          current: streakSync.timeline.currentStreak,
+          longest: streakSync.timeline.longestStreak,
+          todayStatus: streakSync.timeline.todayStatus,
+          streakReset: streakSync.timeline.streakReset
+        }
+      }
+    })
+  },
+
+  async getStatus(userId, email, now = new Date()) {
+    return withUserLock(userId, async () => {
+      const oid = new mongoose.Types.ObjectId(userId)
+      const { rule, timeline, profile } = await syncStreakStateLocked(userId, email, now)
+      const timeZone = rule.timezone || 'Asia/Kolkata'
+      const today = localDateKey(now, timeZone)
+      const monthKey = localMonthKey(now, timeZone)
+
+      const [savings, streakDayRows, activity, events, streakContributions] = await Promise.all([
+        savingsTotals(userId),
+        StreakDay.find({ userId: oid, localDate: { $lte: today } }).sort({ localDate: -1 }).limit(60).lean(),
+        SavingsTransaction.find({ userId: oid, source: { $in: ['round_up', 'streak_reward', 'adjustment'] } })
+          .sort({ createdAt: -1 }).limit(20).populate('linkedTransactionId', 'description merchant transactionDate').lean(),
+        MicroSavingsEvent.find({ userId: oid }).sort({ createdAt: -1 }).limit(20)
+          .populate('linkedTransactionId', 'description merchant transactionDate').lean(),
+        SavingsTransaction.find({ userId: oid, source: 'streak_reward', reversed: { $ne: true } })
+          .sort({ createdAt: -1 }).limit(20).lean()
+      ])
+
+      const safeTodayMinor = calculateDailySafeToSpendMinor({ localDate: today, profile })
+      const effectiveThresholdMinor = calculateDailyThresholdMinor({ localDate: today, rule, profile })
+      const effectiveDailyLimit = Number((effectiveThresholdMinor / 100).toFixed(2))
+      const dailySafeToSpend = Number((safeTodayMinor / 100).toFixed(2))
+
+      const dayMap = new Map(streakDayRows.map(item => [item.localDate, item]))
+      const todayDay = dayMap.get(today) || null
+      const todaySpendMinor = todayDay?.spendMinor || 0
+      const todaySurplusMinor = Math.max(0, effectiveThresholdMinor - todaySpendMinor)
+      const maxRewardMinor = minor(rule.streakReward)
+      const todayPotentialSavingsMinor = rule.rewardMode === 'milestone'
+        ? (timeline.currentStreak + (todayDay?.qualified ? 0 : 1) >= rule.streakDays ? maxRewardMinor : 0)
+        : (maxRewardMinor > 0 ? Math.min(todaySurplusMinor, maxRewardMinor) : todaySurplusMinor)
+
+      // Build 30-day calendar history ending today
+      const history = []
+      let cursor = today
+      for (let i = 0; i < 30; i += 1) {
+        const record = dayMap.get(cursor)
+        const threshold = record?.thresholdMinor ?? calculateDailyThresholdMinor({ localDate: cursor, rule, profile })
+        const spend = record?.spendMinor || 0
+        const hasExpenses = Boolean(record?.hasExpenses)
+        const finalized = Boolean(record?.finalized)
+        const hasEvidence = hasExpenses || finalized
+        const qualified = Boolean(record?.qualified)
+        const status = qualified
+          ? 'qualified'
+          : hasEvidence
+            ? 'over_limit'
+            : cursor === today
+              ? 'pending'
+              : 'missed'
+
+        history.unshift({
+          localDate: cursor,
+          spend: Number((spend / 100).toFixed(2)),
+          threshold: Number((threshold / 100).toFixed(2)),
+          hasExpenses,
+          finalized,
+          qualified,
+          status,
+          streakCount: record?.streakCountOnDay || 0,
+          savingsDeposited: Number(((record?.savingsDepositedMinor || 0) / 100).toFixed(2)),
+          savingsStatus: record?.savingsStatus || 'none',
+          skipReason: record?.skipReason || ''
+        })
+        cursor = previousLocalDate(cursor)
+      }
+
+      const requiredDays = rule.streakDays || 7
+      const currentStreak = rule.streakRewardsEnabled ? timeline.currentStreak : (rule.currentStreak || 0)
+      const longestStreak = rule.streakRewardsEnabled ? timeline.longestStreak : (rule.longestStreak || 0)
+      const totalQualifyingDays = rule.streakRewardsEnabled ? timeline.totalQualifyingDays : (rule.totalQualifyingDays || 0)
+      const nextMilestoneDays = currentStreak === 0 ? requiredDays : (Math.floor(currentStreak / requiredDays) + 1) * requiredDays
+      const progressIntoMilestone = currentStreak === 0 ? 0 : (currentStreak % requiredDays || requiredDays)
+      const bucketName = rule.savingsBucket || 'Short-Term Savings'
+      const activeBucket = savings.buckets.find(item => item.name === bucketName) || {
+        name: bucketName,
+        balanceMinor: 0,
+        streakMinor: 0,
+        roundUpMinor: 0,
+        manualMinor: 0
+      }
+
+      const monthlyAutoSavedMinor = rule.capMonthKey === monthKey ? (rule.monthlyAutoSavedMinor || 0) : 0
+      const feedback = buildFeedback({ rule, timeline, todayDay, effectiveDailyLimit })
+
+      return {
+        rules: {
+          roundUpsEnabled: rule.roundUpsEnabled,
+          roundUpIncrement: rule.roundUpIncrement,
+          streakRewardsEnabled: rule.streakRewardsEnabled,
+          limitMode: rule.limitMode || 'safe_to_spend_percent',
+          thresholdPercent: rule.thresholdPercent ?? 80,
+          dailySpendLimit: rule.dailySpendLimit,
+          effectiveDailyLimit,
+          dailySafeToSpend,
+          rewardMode: rule.rewardMode || 'daily_surplus',
+          streakDays: requiredDays,
+          streakReward: rule.streakReward,
+          savingsBucket: bucketName,
+          monthlyCap: rule.monthlyCap,
+          cashSafetyFloor: rule.cashSafetyFloor,
+          timezone: timeZone
+        },
+        savingsBalance: Number((savings.balanceMinor / 100).toFixed(2)),
+        bucketSummary: {
+          name: activeBucket.name,
+          balance: Number((activeBucket.balanceMinor / 100).toFixed(2)),
+          streakTotal: Number((activeBucket.streakMinor / 100).toFixed(2)),
+          roundUpTotal: Number((activeBucket.roundUpMinor / 100).toFixed(2)),
+          manualTotal: Number((activeBucket.manualMinor / 100).toFixed(2)),
+          allBuckets: savings.buckets.map(item => ({
+            name: item.name,
+            balance: Number((item.balanceMinor / 100).toFixed(2)),
+            streakTotal: Number((item.streakMinor / 100).toFixed(2)),
+            roundUpTotal: Number((item.roundUpMinor / 100).toFixed(2)),
+            manualTotal: Number((item.manualMinor / 100).toFixed(2))
+          }))
+        },
+        monthlyAutomaticSavings: Number((monthlyAutoSavedMinor / 100).toFixed(2)),
+        monthlyCapRemaining: Number((Math.max(0, minor(rule.monthlyCap) - monthlyAutoSavedMinor) / 100).toFixed(2)),
+        streak: {
+          current: currentStreak,
+          longest: longestStreak,
+          required: requiredDays,
+          nextMilestone: nextMilestoneDays,
+          nextRewardIn: Math.max(0, requiredDays - progressIntoMilestone),
+          milestoneProgress: progressIntoMilestone,
+          milestoneProgressPercent: Math.min(100, Math.round((progressIntoMilestone / requiredDays) * 100)),
+          startDate: timeline.streakStartLocalDate,
+          lastQualifyingDate: timeline.lastQualifyingLocalDate,
+          lastEvaluatedDate: today,
+          totalQualifyingDays,
+          totalStreakSavings: Number(((savings.streakActiveMinor || 0) / 100).toFixed(2)),
+          todayDate: today,
+          todaySpend: Number((todaySpendMinor / 100).toFixed(2)),
+          effectiveDailyLimit,
+          dailySafeToSpend,
+          todayQualifies: timeline.todayStatus === 'qualified',
+          todayStatus: timeline.todayStatus,
+          todayFinalized: Boolean(todayDay?.finalized),
+          todayHasExpenses: Boolean(todayDay?.hasExpenses),
+          todaySurplus: Number((todaySurplusMinor / 100).toFixed(2)),
+          todayPotentialSavings: Number((todayPotentialSavingsMinor / 100).toFixed(2)),
+          todaySavingsDeposited: Number(((todayDay?.savingsDepositedMinor || 0) / 100).toFixed(2)),
+          todaySavingsStatus: todayDay?.savingsStatus || 'none',
+          todaySkipReason: todayDay?.skipReason || '',
+          streakReset: timeline.streakReset,
+          feedback,
+          history
+        },
+        streakContributions: streakContributions.map(item => ({
+          _id: item._id,
+          amount: item.amountMinor != null ? item.amountMinor / 100 : item.amount,
+          bucket: item.bucket || bucketName,
+          localDate: item.localDate || localDateKey(new Date(item.createdAt), timeZone),
+          source: item.source,
+          note: item.note,
+          createdAt: item.createdAt
+        })),
+        activity: activity.map(item => ({
+          ...item,
+          amount: item.amountMinor != null ? item.amountMinor / 100 : item.amount
+        })),
+        events
+      }
+    })
   }
 }

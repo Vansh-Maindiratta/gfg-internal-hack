@@ -6,6 +6,7 @@ import { predictSavings } from './investment-ml-client.js'
 import { investmentCategories, recommendInvestment, simulateInvestment } from './investment-core.js'
 
 export const investmentService = {
+  scenarios: () => ({ investmentCategories }),
   async overview(userId, email) {
     const objectId = new mongoose.Types.ObjectId(userId)
     const [summary, profile, unpaidRows] = await Promise.all([
@@ -36,7 +37,7 @@ export const investmentService = {
       predictionError = 'Savings prediction service is unavailable.'
     }
 
-    const baselineMonthlySavings = Math.max(0, summary.monthlyBudgetRemaining)
+    const baselineMonthlySavings = summary.monthlyBudgetRemaining
     const finance = { summary, profile: profile || {}, unpaidExpenses, prediction, predictionError, baselineMonthlySavings }
     return {
       overview: {
@@ -60,9 +61,7 @@ export const investmentService = {
   },
 
   async recommendation(userId, email, options) {
-    const data = await this.overview(userId, email)
-    const result = recommendInvestment(data._finance, options)
-    return { recommendation: result }
+    return { recommendation: recommendInvestment({}, options) }
   },
 
   simulate: input => simulateInvestment(input)

@@ -2,10 +2,13 @@ import mongoose from 'mongoose'
 import { transactionRepository as repository } from '../repositories/transaction.repository.js'
 import { Profile } from '../models/Profile.js'
 import { SavingsTransaction } from '../models/SavingsTransaction.js'
+import { MicroSavingsEvent } from '../models/MicroSavingsEvent.js'
 import { microSavingsService } from './micro-savings.service.js'
+import { getFinancialMonthWindow } from './financial-period.js'
 
-const allowedCategories = ['Food', 'Transport', 'Housing', 'Education', 'Shopping', 'Health', 'Entertainment', 'Savings', 'Salary', 'Allowance', 'Other']
+const allowedCategories = ['Food', 'Transport', 'Housing', 'Education', 'Shopping', 'Health', 'Entertainment', 'Savings', 'Salary', 'Allowance', 'Scholarship', 'Gift', 'Refund', 'Other']
 const roundMoney = value => Math.round(value * 100)
+const formatMinor = value => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(value / 100)
 
 function normalize(input, partial = false) {
   const data = {}
@@ -30,6 +33,15 @@ function normalize(input, partial = false) {
       data[key] = String(input[key] || '').trim()
       if (data[key].length > max) throw Object.assign(new Error(`${key} is too long.`), { status: 400 })
     } else if (!partial) data[key] = ''
+  }
+  if (input.tags !== undefined) {
+    if (!Array.isArray(input.tags) || input.tags.length > 8 || input.tags.some(tag => typeof tag !== 'string' || tag.trim().length > 24)) {
+      throw Object.assign(new Error('Use up to 8 tags, each 24 characters or fewer.'), { status: 400 })
+    }
+    data.tags = [...new Set(input.tags.map(tag => tag.trim()).filter(Boolean))]
+  } else if (!partial) data.tags = []
+  if ((!partial || input.paymentMethod !== undefined) && input.source !== 'import' && !data.paymentMethod) {
+    throw Object.assign(new Error('Payment method is required.'), { status: 400 })
   }
   if (input.transactionDate !== undefined) {
     const dateInput = String(input.transactionDate)
@@ -69,7 +81,36 @@ export const transactionService = {
     }
     if (query.search) filter.$or = ['merchant', 'description', 'notes'].map(field => ({ [field]: { $regex: String(query.search).slice(0, 80).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' } }))
     const [rows, total] = await Promise.all([repository.list(filter, page, limit), repository.count(filter)])
-    return { transactions: rows.map(present), page, limit, total, pages: Math.ceil(total / limit) }
+    const ids = rows.map(row => row._id)
+    const [roundUps, events] = ids.length ? await Promise.all([
+      SavingsTransaction.find({ userId, linkedTransactionId: { $in: ids }, source: 'round_up' }).lean(),
+      MicroSavingsEvent.find({ userId, linkedTransactionId: { $in: ids }, eventType: 'round_up' }).sort({ createdAt: -1 }).lean()
+    ]) : [[], []]
+    const savingsById = new Map(roundUps.map(row => [String(row.linkedTransactionId), row]))
+    const eventsById = new Map()
+    for (const event of events) if (!eventsById.has(String(event.linkedTransactionId))) eventsById.set(String(event.linkedTransactionId), event)
+    const transactions = rows.map(row => {
+      const transaction = present(row)
+      const saving = savingsById.get(String(row._id))
+      const event = eventsById.get(String(row._id))
+      if (row.type !== 'expense' || (!saving && !event)) return transaction
+      const reversed = event?.outcome === 'reversed' || saving?.reversed === true || saving?.status === 'reversed'
+      const skipped = event?.outcome === 'skipped'
+      const status = reversed ? 'reversed' : skipped ? 'skipped' : saving?.status || (event?.outcome === 'deposited' ? 'completed' : 'pending')
+      const savedMinor = status === 'completed' ? (saving?.amountMinor ?? event?.amountMinor ?? 0) : 0
+      const savedAmount = Number((savedMinor / 100).toFixed(2))
+      transaction.roundUp = {
+        purchaseAmount: transaction.amount,
+        increment: saving?.roundUpIncrement ?? event?.roundUpIncrement ?? null,
+        savedAmount,
+        cashImpact: Number((transaction.amount + savedAmount).toFixed(2)),
+        bucket: saving?.bucket || event?.bucket || 'Short-Term Savings',
+        status,
+        reason: event?.reason || '',
+        label: status === 'completed' ? `${formatMinor(savedMinor)} saved automatically through Round-Ups` : status === 'reversed' ? 'Round-up reversed' : status === 'skipped' ? 'Round-up not transferred' : 'Round-up transfer pending'
+      }
+    })
+    return { transactions, page, limit, total, pages: Math.ceil(total / limit) }
   },
   async get(userId, id) {
     if (!mongoose.isValidObjectId(id)) throw Object.assign(new Error('Transaction not found.'), { status: 404 })
@@ -141,27 +182,56 @@ export const transactionService = {
     return { results, imported: results.filter(item => item.success).length, failed: results.filter(item => !item.success).length }
   },
   async summary(userId, email) {
-    const start = new Date(); start.setDate(1); start.setHours(0, 0, 0, 0)
+    const now = new Date()
+    const { monthStart: start, daysRemaining } = getFinancialMonthWindow(now)
     const oid = new mongoose.Types.ObjectId(userId)
     const paidFilter = { $or: [{ paymentStatus: 'paid' }, { paymentStatus: { $exists: false } }] }
-    const [totals = {}, current = {}, categories = [], profile, savings = []] = await Promise.all([
+    const completedSavings = { $or: [{ status: 'completed' }, { status: { $exists: false } }] }
+    const [totals = [], current = [], categories = [], profile, savings = [], pendingSavings = []] = await Promise.all([
       repository.aggregate([{ $match: { userId: oid, ...paidFilter } }, { $group: { _id: '$type', total: { $sum: '$amountMinor' } } }]),
       repository.aggregate([{ $match: { userId: oid, transactionDate: { $gte: start }, ...paidFilter } }, { $group: { _id: '$type', total: { $sum: '$amountMinor' } } }]),
       repository.aggregate([{ $match: { userId: oid, type: 'expense', transactionDate: { $gte: start }, ...paidFilter } }, { $group: { _id: '$category', total: { $sum: '$amountMinor' } } }, { $sort: { total: -1 } }]),
       Profile.findOne({ $or: [{ userId: oid }, { email }] }).lean(),
       SavingsTransaction.aggregate([
-        { $match: { userId: oid } },
+        { $match: { userId: oid, ...completedSavings } },
         { $group: { _id: '$type', totalMinor: { $sum: { $ifNull: ['$amountMinor', { $round: [{ $multiply: ['$amount', 100] }, 0] }] } } } }
+      ]),
+      SavingsTransaction.aggregate([
+        { $match: { userId: oid, status: 'pending', type: 'deposit' } },
+        { $group: { _id: null, totalMinor: { $sum: { $ifNull: ['$amountMinor', { $round: [{ $multiply: ['$amount', 100] }, 0] }] } } } }
       ])
     ])
-    const totalOf = (arr, type) => (arr.find(row => row._id === type)?.total || 0) / 100
-    const openingBalance = Number(profile?.openingBalance || 0)
-    const savingsBalance = ((savings.find(row => row._id === 'deposit')?.totalMinor || 0) - (savings.find(row => row._id === 'withdrawal')?.totalMinor || 0)) / 100
-    const monthlyIncome = totalOf(current, 'income')
-    const monthlyExpenses = totalOf(current, 'expense')
-    const budgetIncome = Number(profile?.allowance || 0) + Number(profile?.stipend || 0)
-    const monthlyBudgetRemaining = budgetIncome - Number(profile?.fixedBills || 0) - monthlyExpenses
-    const daysRemaining = Math.max(1, new Date(new Date().getFullYear(), new Date().getMonth() + 1, 0).getDate() - new Date().getDate() + 1)
-    return { openingBalance, lifetimeIncome: totalOf(totals, 'income'), lifetimeExpenses: totalOf(totals, 'expense'), savingsBalance, currentBalance: openingBalance + totalOf(totals, 'income') - totalOf(totals, 'expense') - savingsBalance, monthlyIncome, monthlyExpenses, budgetIncome, monthlyBudgetRemaining, dailySafeToSpend: Math.max(0, monthlyBudgetRemaining) / daysRemaining, categorySpending: categories.map(row => ({ category: row._id, amount: row.total / 100 })) }
+    const totalOfMinor = (arr, type) => arr.find(row => row._id === type)?.total || 0
+    const asMoney = value => Number((value / 100).toFixed(2))
+    const openingBalanceMinor = roundMoney(profile?.openingBalance || 0)
+    const lifetimeIncomeMinor = totalOfMinor(totals, 'income')
+    const lifetimeExpensesMinor = totalOfMinor(totals, 'expense')
+    const savingsBalanceMinor = Math.max(0, (savings.find(row => row._id === 'deposit')?.totalMinor || 0) - (savings.find(row => row._id === 'withdrawal')?.totalMinor || 0))
+    const monthlyIncomeMinor = totalOfMinor(current, 'income')
+    const monthlyExpensesMinor = totalOfMinor(current, 'expense')
+    const budgetIncomeMinor = roundMoney(profile?.allowance || 0) + roundMoney(profile?.stipend || 0)
+    const categorySpending = categories.map(row => ({ category: row._id, amount: asMoney(row.total) }))
+    const fixedBillsMinor = roundMoney(profile?.fixedBills || 0)
+    const savingsGoalMinor = roundMoney(profile?.savingsGoal || 0)
+    const monthlyBudgetRemainingMinor = budgetIncomeMinor - fixedBillsMinor - monthlyExpensesMinor
+    const openingBalance = asMoney(openingBalanceMinor)
+    const savingsBalance = asMoney(savingsBalanceMinor)
+    const monthlyIncome = asMoney(monthlyIncomeMinor)
+    const monthlyExpenses = asMoney(monthlyExpensesMinor)
+    const budgetIncome = asMoney(budgetIncomeMinor)
+    const monthlyBudgetRemaining = asMoney(monthlyBudgetRemainingMinor)
+    const budgetConfigured = budgetIncome > 0
+    const essentialPaidMinor = categories.filter(item => ['Housing', 'Education', 'Health'].includes(item._id)).reduce((total, item) => total + item.total, 0)
+    const discretionaryBudgetMinor = Math.max(0, budgetIncomeMinor - fixedBillsMinor - savingsGoalMinor)
+    const discretionaryExpensesMinor = Math.max(0, monthlyExpensesMinor - essentialPaidMinor)
+    const remainingDiscretionaryBudgetMinor = Math.max(0, discretionaryBudgetMinor - discretionaryExpensesMinor)
+    const remainingFixedBillsMinor = Math.max(0, fixedBillsMinor - essentialPaidMinor)
+    const currentBalanceMinor = openingBalanceMinor + lifetimeIncomeMinor - lifetimeExpensesMinor - savingsBalanceMinor
+    const currentBalance = asMoney(currentBalanceMinor)
+    const totalMoney = asMoney(currentBalanceMinor + savingsBalanceMinor)
+    const dailySafeToSpend = budgetConfigured
+      ? asMoney(Math.floor(Math.max(0, Math.min(remainingDiscretionaryBudgetMinor, Math.max(0, currentBalanceMinor - remainingFixedBillsMinor))) / daysRemaining))
+      : null
+    return { openingBalance, lifetimeIncome: asMoney(lifetimeIncomeMinor), lifetimeExpenses: asMoney(lifetimeExpensesMinor), savingsBalance, totalMoney, pendingSavings: asMoney(pendingSavings[0]?.totalMinor || 0), currentBalance, monthlyIncome, monthlyExpenses, budgetIncome, savingsGoal: asMoney(savingsGoalMinor), monthlyBudgetRemaining, budgetConfigured, dailySafeToSpend, categorySpending }
   }
 }

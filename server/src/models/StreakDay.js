@@ -6,6 +6,7 @@ const streakDaySchema = new mongoose.Schema({
   spendMinor: { type: Number, default: 0, min: 0 },
   thresholdMinor: { type: Number, default: 0, min: 0 },
   finalized: { type: Boolean, default: false },
+  verifiedSpendMinor: { type: Number, default: null, min: 0 },
   hasExpenses: { type: Boolean, default: false },
   qualified: { type: Boolean, default: false },
   eligibleSavingsMinor: { type: Number, default: 0, min: 0 },

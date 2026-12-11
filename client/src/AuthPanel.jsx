@@ -18,7 +18,7 @@ function AuthPanel({ mode, setMode, form, onFormChange, onSubmit, onGoogle, load
           <h2>{mode === 'login' ? <>Sign in to<br />your Sprout space.</> : <>Create your<br />Sprout account.</>}</h2>
           <p>{mode === 'login' ? '' : 'Start with your email or Google to save your monthly plan.'}</p>
         </div>
-        <div className="form-illustration"><span>₹</span><i>✳</i><b>↗</b></div>
+        <div className="form-illustration"><span>₹</span><i>₹</i><b>↗</b></div>
       </div>
       <form onSubmit={onSubmit}>
         <div className="auth-fields">

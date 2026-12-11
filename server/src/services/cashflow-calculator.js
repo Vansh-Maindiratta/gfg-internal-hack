@@ -34,25 +34,42 @@ export function calculateCashFlow({ now = new Date(), summary, profile = {}, tra
   const averageDailyExpenseMinor = sufficientHistory ? Math.round(historyExpenseMinor / observedDays) : null
 
   const budgetIncomeMinor = toMinor(Number(profile.allowance || 0) + Number(profile.stipend || 0))
+  const budgetConfigured = budgetIncomeMinor > 0
   const discretionaryBudgetMinor = Math.max(0, budgetIncomeMinor - fixedBillsMinor - toMinor(profile.savingsGoal))
-  const remainingMonthlyBudgetMinor = toMinor(summary.monthlyBudgetRemaining)
-  const budgetUtilization = discretionaryBudgetMinor > 0 ? currentMonthExpensesMinor / discretionaryBudgetMinor : null
-  const dailySafeMinor = daysRemaining > 0 ? Math.max(0, afterReservationsMinor) / daysRemaining : 0
-  const remainingTodayMinor = Math.max(0, dailySafeMinor - spentTodayMinor)
+  const discretionaryExpensesMinor = Math.max(0, currentMonthExpensesMinor - essentialPaidMinor)
+  const remainingDiscretionaryBudgetMinor = Math.max(0, discretionaryBudgetMinor - discretionaryExpensesMinor)
+  const budgetUtilization = discretionaryBudgetMinor > 0 ? discretionaryExpensesMinor / discretionaryBudgetMinor : null
+  const dailySafeMinor = budgetConfigured && daysRemaining > 0
+    ? Math.min(remainingDiscretionaryBudgetMinor, Math.max(0, afterReservationsMinor)) / daysRemaining
+    : null
+  const remainingTodayMinor = dailySafeMinor == null ? null : Math.max(0, dailySafeMinor - spentTodayMinor)
+  const overBudget = budgetConfigured && (budgetUtilization != null ? budgetUtilization >= 1 : discretionaryExpensesMinor > 0)
 
   const projectedRemainingExpensesMinor = sufficientHistory ? averageDailyExpenseMinor * daysAfterToday : null
   const confirmedUpcomingIncomeMinor = 0
   const projectedMonthEndMinor = projectedRemainingExpensesMinor == null ? null : availableMinor + confirmedUpcomingIncomeMinor - projectedRemainingExpensesMinor
-  const runwayDays = sufficientHistory && averageDailyExpenseMinor > 0 ? Math.max(0, availableMinor / averageDailyExpenseMinor) : null
+  const runwayBalanceMinor = Math.max(0, afterReservationsMinor)
+  const runwayDays = sufficientHistory && averageDailyExpenseMinor > 0 ? Math.max(0, runwayBalanceMinor / averageDailyExpenseMinor) : null
   const runoutDate = runwayDays == null ? null : isoDate(new Date(today.getTime() + Math.ceil(runwayDays) * DAY_MS))
 
   let health = 'insufficient'
   let healthMessage = 'Add at least a week of dated spending to generate a reliable forecast.'
-  if (sufficientHistory) {
-    const critical = availableMinor < 0 || projectedMonthEndMinor < 0 || (discretionaryBudgetMinor > 0 && remainingMonthlyBudgetMinor < 0) || budgetUtilization >= 1 || (runwayDays != null && runwayDays < daysAfterToday)
+  if (availableMinor < 0) {
+    health = 'critical'
+    healthMessage = 'Your recorded expenses and savings are greater than your available money. Review your transactions and bills.'
+  } else if (!budgetConfigured) {
+    health = 'budget_not_set'
+    healthMessage = 'Set a monthly income plan to get a personalized daily spending limit.'
+  } else if (overBudget) {
+    health = 'critical'
+    healthMessage = 'Recorded flexible spending has reached or passed your monthly plan.'
+  } else if (sufficientHistory) {
+    const critical = projectedMonthEndMinor < 0 || (runwayDays != null && runwayDays < daysAfterToday)
     const caution = !critical && (budgetUtilization >= CAUTION_UTILIZATION || projectedMonthEndMinor <= Math.max(50000, currentMonthExpensesMinor * 0.15))
     health = critical ? 'critical' : caution ? 'caution' : 'healthy'
-    healthMessage = critical ? 'Your current spending pattern may exhaust available funds before month-end.' : caution ? 'Spending is approaching the available monthly budget.' : 'Current spending is within the available budget.'
+    healthMessage = critical
+      ? 'Your current spending pattern may use up available money before month-end.'
+      : caution ? 'Spending is getting close to your monthly plan.' : 'Spending is within your configured monthly plan.'
   }
 
   const actual = []
@@ -103,26 +120,28 @@ export function calculateCashFlow({ now = new Date(), summary, profile = {}, tra
       reservedExpenses: toMajor(reservedExpensesMinor),
       remainingBalanceAfterReservations: toMajor(afterReservationsMinor),
       averageDailySpending: averageDailyExpenseMinor == null ? null : toMajor(averageDailyExpenseMinor),
-      currentMonthRemainingBudget: summary.monthlyBudgetRemaining,
+      currentMonthRemainingBudget: budgetConfigured ? toMajor(remainingDiscretionaryBudgetMinor) : null,
+      budgetConfigured,
       budgetUtilization: budgetUtilization == null ? null : Number((budgetUtilization * 100).toFixed(1))
     },
     daily: {
-      safeToSpend: toMajor(Math.round(dailySafeMinor)),
+      safeToSpend: dailySafeMinor == null ? null : toMajor(Math.round(dailySafeMinor)),
       spentToday: toMajor(spentTodayMinor),
-      remainingToday: toMajor(Math.round(remainingTodayMinor)),
-      withinLimit: spentTodayMinor <= dailySafeMinor,
+      remainingToday: remainingTodayMinor == null ? null : toMajor(Math.round(remainingTodayMinor)),
+      withinLimit: dailySafeMinor == null ? null : spentTodayMinor <= dailySafeMinor,
       incomeToday: toMajor(incomeTodayMinor)
     },
     forecast: {
       sufficientHistory,
       historyDays: observedDays,
+      hasExpenseHistory: historyExpenseMinor > 0,
       projectedRemainingExpenses: projectedRemainingExpensesMinor == null ? null : toMajor(projectedRemainingExpensesMinor),
       confirmedUpcomingIncome: toMajor(confirmedUpcomingIncomeMinor),
       projectedMonthEndBalance: projectedMonthEndMinor == null ? null : toMajor(projectedMonthEndMinor),
       runwayDays: runwayDays == null ? null : Number(runwayDays.toFixed(1)),
       estimatedRunoutDate: runoutDate
     },
-    health: { status: health, message: healthMessage },
+    health: { status: health, message: healthMessage, overBudget },
     chart: { actual: sufficientHistory ? actual : [], projected, dailyCashFlow }
   }
 }

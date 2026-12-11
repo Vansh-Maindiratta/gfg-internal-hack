@@ -4,6 +4,7 @@ const ESSENTIAL_CATEGORIES = new Set(['Housing', 'Food', 'Transport', 'Education
 const FIXED_BILL_CATEGORIES = new Set(['Housing', 'Education', 'Health'])
 
 const roundMoney = value => Number((Number(value) || 0).toFixed(2))
+const formatMoney = value => `${Number(value) < 0 ? '−' : ''}₹${Math.abs(Number(value) || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
 
 const riskRank = { Low: 1, Medium: 2, High: 3 }
@@ -119,9 +120,9 @@ export function buildGuardrailSnapshot({
   ) {
     cashCrunchRisk = 'High'
     if (immediateShortfall > 0) {
-      cashCrunchReason = `Available cash (₹${currentBalance}) is ₹${immediateShortfall} short of upcoming bills and unpaid expenses (₹${upcomingExpenses}).`
+      cashCrunchReason = `Available cash (${formatMoney(currentBalance)}) is ${formatMoney(immediateShortfall)} short of upcoming bills and unpaid expenses (${formatMoney(upcomingExpenses)}).`
     } else if (projectedMonthEndCash < 0) {
-      cashCrunchReason = `At your current spending pace, funds are projected to fall ₹${Math.abs(projectedMonthEndCash)} short before month-end.`
+      cashCrunchReason = `At your current spending pace, funds are projected to fall ${formatMoney(Math.abs(projectedMonthEndCash))} short before month-end.`
     } else if (runwayDays !== null && runwayDays < daysAfterToday) {
       cashCrunchReason = `Liquidity runway (${runwayDays} days) is shorter than the ${daysAfterToday} remaining days in the month.`
     } else {
@@ -135,7 +136,7 @@ export function buildGuardrailSnapshot({
   ) {
     cashCrunchRisk = 'Medium'
     if (cashAfterUpcoming < cashSafetyFloor + remainingSavingsGoal) {
-      cashCrunchReason = `After upcoming expenses (₹${upcomingExpenses}), remaining cash (₹${cashAfterUpcoming}) tightly squeezes your ₹${remainingSavingsGoal} savings commitment and ₹${cashSafetyFloor} safety floor.`
+      cashCrunchReason = `After upcoming expenses (${formatMoney(upcomingExpenses)}), remaining cash (${formatMoney(cashAfterUpcoming)}) tightly squeezes your ${formatMoney(remainingSavingsGoal)} savings commitment and ${formatMoney(cashSafetyFloor)} safety floor.`
     } else if (budgetUtilization !== null && budgetUtilization >= 80) {
       cashCrunchReason = `Monthly discretionary budget utilization is at ${budgetUtilization}%, leaving a thin cushion for surprises.`
     } else {
@@ -286,8 +287,8 @@ export function evaluateGuardrailScenario(snapshot, input = {}) {
       level: 'High',
       category: 'cash_crunch',
       title: 'Insufficient liquid balance for this plan',
-      message: `Committing ₹${firstMonthTotalOutflow} leaves ₹${postActionCashAfterObligations} after ₹${obligations.upcomingExpenses} in upcoming fixed bills and unpaid expenses.`,
-      recommendation: `Reduce immediate outflow by ₹${Math.abs(postActionCashAfterObligations) + balances.cashSafetyFloor} to cover obligations and keep a ₹${balances.cashSafetyFloor} safety floor.`
+      message: `Committing ${formatMoney(firstMonthTotalOutflow)} leaves ${formatMoney(postActionCashAfterObligations)} after ${formatMoney(obligations.upcomingExpenses)} in upcoming fixed bills and unpaid expenses.`,
+      recommendation: `Reduce immediate outflow by ${formatMoney(Math.abs(postActionCashAfterObligations) + balances.cashSafetyFloor)} to cover obligations and keep a ${formatMoney(balances.cashSafetyFloor)} safety floor.`
     })
   } else if (firstMonthTotalOutflow > 0 && postActionCashAfterObligations < balances.cashSafetyFloor) {
     alerts.push({
@@ -295,8 +296,8 @@ export function evaluateGuardrailScenario(snapshot, input = {}) {
       level: 'High',
       category: 'cash_crunch',
       title: 'Cash safety floor breached',
-      message: `Remaining cash after upcoming obligations drops to ₹${postActionCashAfterObligations}, below your ₹${balances.cashSafetyFloor} safety floor.`,
-      recommendation: `Keep at least ₹${balances.cashSafetyFloor} untouched above obligations; cap immediate investment at ₹${recommendations.maxSafeOneTimeInvestment}.`
+      message: `Remaining cash after upcoming obligations drops to ${formatMoney(postActionCashAfterObligations)}, below your ${formatMoney(balances.cashSafetyFloor)} safety floor.`,
+      recommendation: `Keep at least ${formatMoney(balances.cashSafetyFloor)} untouched above obligations; cap immediate investment at ${formatMoney(recommendations.maxSafeOneTimeInvestment)}.`
     })
   } else if (obligations.sufficientHistory && postActionProjectedMonthEnd < 0) {
     alerts.push({
@@ -304,7 +305,7 @@ export function evaluateGuardrailScenario(snapshot, input = {}) {
       level: 'High',
       category: 'cash_crunch',
       title: 'Projected month-end cash crunch',
-      message: `At ₹${obligations.averageDailySpending}/day average spending, this allocation leads to a ₹${Math.abs(postActionProjectedMonthEnd)} projected shortfall by month-end.`,
+      message: `At ${formatMoney(obligations.averageDailySpending)}/day average spending, this allocation leads to a ${formatMoney(Math.abs(postActionProjectedMonthEnd))} projected shortfall by month-end.`,
       recommendation: 'Lower monthly investment or trim discretionary spending before locking away cash.'
     })
   } else if (postActionCashAfterObligations < balances.cashSafetyFloor + Math.max(0, budget.remainingSavingsGoal - monthlySaving)) {
@@ -314,8 +315,8 @@ export function evaluateGuardrailScenario(snapshot, input = {}) {
       level: 'Medium',
       category: 'cash_crunch',
       title: 'Tight liquidity cushion after commitments',
-      message: `Remaining cash after upcoming obligations (₹${postActionCashAfterObligations}) leaves a thin cushion against your ₹${remainingGoalAfterPlan} remaining savings goal and ₹${balances.cashSafetyFloor} safety floor.`,
-      recommendation: `Keep at least ₹${roundMoney(balances.cashSafetyFloor + remainingGoalAfterPlan)} above upcoming obligations, or reduce immediate outflows.`
+      message: `Remaining cash after upcoming obligations (${formatMoney(postActionCashAfterObligations)}) leaves a thin cushion against your ${formatMoney(remainingGoalAfterPlan)} remaining savings goal and ${formatMoney(balances.cashSafetyFloor)} safety floor.`,
+      recommendation: `Keep at least ${formatMoney(roundMoney(balances.cashSafetyFloor + remainingGoalAfterPlan))} above upcoming obligations, or reduce immediate outflows.`
     })
   } else if (status.cashCrunchRisk !== 'Low' && firstMonthTotalOutflow === 0) {
     alerts.push({
@@ -325,8 +326,8 @@ export function evaluateGuardrailScenario(snapshot, input = {}) {
       title: status.cashCrunchRisk === 'High' ? 'Cash-crunch alert detected' : 'Tight liquidity cushion',
       message: status.cashCrunchReason,
       recommendation: liquidity.immediateShortfall > 0
-        ? `Cover the ₹${liquidity.immediateShortfall} obligation gap before allocating to savings or investments.`
-        : `Hold ₹${obligations.upcomingExpenses + balances.cashSafetyFloor} in cash for upcoming obligations and safety floor.`
+        ? `Cover the ${formatMoney(liquidity.immediateShortfall)} obligation gap before allocating to savings or investments.`
+        : `Hold ${formatMoney(obligations.upcomingExpenses + balances.cashSafetyFloor)} in cash for upcoming obligations and safety floor.`
     })
   }
 
@@ -338,8 +339,8 @@ export function evaluateGuardrailScenario(snapshot, input = {}) {
       level: severe ? 'High' : 'Medium',
       category: 'budget_strain',
       title: 'Exceeds monthly budget headroom',
-      message: `Recurring saving + investment (₹${recurringMonthlyCommitment}/mo) exceeds your remaining monthly budget headroom (₹${Math.max(0, budget.monthlyBudgetRemaining)}).`,
-      recommendation: `Cap recurring saving + investment at ₹${Math.max(0, budget.monthlyBudgetRemaining)}/month to avoid dipping into reserves.`
+      message: `Recurring saving + investment (${formatMoney(recurringMonthlyCommitment)}/mo) exceeds your remaining monthly budget headroom (${formatMoney(Math.max(0, budget.monthlyBudgetRemaining))}).`,
+      recommendation: `Cap recurring saving + investment at ${formatMoney(Math.max(0, budget.monthlyBudgetRemaining))}/month to avoid dipping into reserves.`
     })
   }
 
@@ -350,8 +351,8 @@ export function evaluateGuardrailScenario(snapshot, input = {}) {
       level: postActionEmergencyGap > recommendations.minEmergencyReserve * 0.5 ? 'High' : 'Medium',
       category: 'emergency_buffer',
       title: 'Investing before emergency reserve is funded',
-      message: `Your emergency savings (₹${postActionSavingsBalance}) is ₹${postActionEmergencyGap} below the recommended ₹${recommendations.minEmergencyReserve} minimum reserve.`,
-      recommendation: `Build your emergency reserve first (suggest adding ₹${Math.min(postActionEmergencyGap, Math.max(0, balances.cashAfterUpcoming - balances.cashSafetyFloor))} to savings) before taking investment risk.`
+      message: `Your emergency savings (${formatMoney(postActionSavingsBalance)}) is ${formatMoney(postActionEmergencyGap)} below the recommended ${formatMoney(recommendations.minEmergencyReserve)} minimum reserve.`,
+      recommendation: `Build your emergency reserve first (suggest adding ${formatMoney(Math.min(postActionEmergencyGap, Math.max(0, balances.cashAfterUpcoming - balances.cashSafetyFloor)))} to savings) before taking investment risk.`
     })
   } else if (!isInvesting && postActionEmergencyGap > 0) {
     alerts.push({
@@ -359,9 +360,9 @@ export function evaluateGuardrailScenario(snapshot, input = {}) {
       level: postActionEmergencyGap > recommendations.minEmergencyReserve * 0.5 ? 'Medium' : 'Low',
       category: 'emergency_buffer',
       title: 'Emergency reserve below 1-month target',
-      message: `Current emergency savings (₹${postActionSavingsBalance}) is ₹${postActionEmergencyGap} below your ₹${recommendations.minEmergencyReserve} 1-month essential reserve.`,
+      message: `Current emergency savings (${formatMoney(postActionSavingsBalance)}) is ${formatMoney(postActionEmergencyGap)} below your ${formatMoney(recommendations.minEmergencyReserve)} 1-month essential reserve.`,
       recommendation: recommendations.recommendedEmergencyTopUp > 0
-        ? `Test adding ₹${recommendations.recommendedEmergencyTopUp} to Monthly Savings to strengthen your safety net.`
+        ? `Test adding ${formatMoney(recommendations.recommendedEmergencyTopUp)} to Monthly Savings to strengthen your safety net.`
         : 'Focus on stabilizing cash flow before adding to reserves.'
     })
   }
@@ -441,9 +442,11 @@ export function evaluateGuardrailScenario(snapshot, input = {}) {
 
   // Multi-month projection (6 months or up to horizon capped at 12) for visual What-If chart
   const monthsToProject = Math.min(12, Math.max(6, Math.min(horizonMonths, 12)))
-  const monthlyBaselineDelta = budget.monthlyBudgetIncome > 0
-    ? roundMoney(budget.monthlyBudgetIncome - obligations.fixedBills - (obligations.sufficientHistory && obligations.averageDailySpending != null ? obligations.averageDailySpending * 30 : budget.monthlyExpenses))
-    : roundMoney(budget.monthlyIncome - budget.monthlyExpenses)
+  // Only profile income is recurring. Logged income is historical and may be a
+  // one-off payment, so it must never be projected into future months.
+  const monthlyBaselineDelta = obligations.sufficientHistory && obligations.averageDailySpending != null
+    ? roundMoney((budget.monthlyBudgetIncome || 0) - obligations.averageDailySpending * 30)
+    : roundMoney(budget.monthlyBudgetIncome - obligations.fixedBills)
 
   const trajectory = []
   let baselineCash = balances.cashAfterUpcoming

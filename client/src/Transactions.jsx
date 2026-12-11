@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import { transactionApi } from './api.js'
 import { mapCsvRow } from './csvMapping.js'
+import { formatMoney as money } from './financialFormat.js'
 
 const localToday = () => { const date = new Date(); return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}` }
-const empty = { amount: '', type: 'expense', category: 'Food', description: '', merchant: '', transactionDate: localToday(), transactionTime: '', paymentMethod: '', transactionReference: '', paymentStatus: 'paid', notes: '' }
-const money = value => `₹${Number(value || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
-const categories = ['Food', 'Transport', 'Housing', 'Education', 'Shopping', 'Health', 'Entertainment', 'Savings', 'Salary', 'Allowance', 'Other']
+const empty = { amount: '', type: 'expense', category: 'Food', description: '', merchant: '', transactionDate: localToday(), transactionTime: '', paymentMethod: '', transactionReference: '', paymentStatus: 'paid', notes: '', tags: '' }
+const expenseCategories = ['Food', 'Transport', 'Housing', 'Education', 'Shopping', 'Health', 'Entertainment', 'Savings', 'Other']
+const incomeCategories = ['Salary', 'Allowance', 'Scholarship', 'Gift', 'Refund', 'Other']
+const categories = [...new Set([...expenseCategories, ...incomeCategories])]
 const csvFields = ['date', 'amount', 'debit', 'credit', 'type', 'description', 'merchant', 'reference', 'category', 'paymentStatus']
 
 function Transactions({ token, onBack, onSessionExpired }) {
@@ -56,8 +58,13 @@ function Transactions({ token, onBack, onSessionExpired }) {
   }
 
   useEffect(() => { loadTransactions(1) }, [token, filters.type, filters.category, filters.search, filters.from, filters.to])
+  useEffect(() => {
+    const refresh = () => { if (document.visibilityState === 'visible') loadTransactions(1) }
+    window.addEventListener('focus', refresh)
+    return () => window.removeEventListener('focus', refresh)
+  }, [token, filters.type, filters.category, filters.search, filters.from, filters.to])
 
-function fill(data) { setForm({ ...empty, ...data, amount: String(data.amount ?? ''), transactionDate: data.transactionDate ? data.transactionDate.slice(0, 10) : data.source === 'ocr' ? '' : empty.transactionDate }) }
+function fill(data) { setForm({ ...empty, ...data, tags: Array.isArray(data.tags) ? data.tags.join(', ') : '', amount: String(data.amount ?? ''), transactionDate: data.transactionDate ? data.transactionDate.slice(0, 10) : data.source === 'ocr' ? '' : empty.transactionDate }) }
   function change(event) { setForm(current => ({ ...current, [event.target.name]: event.target.value })); setStatus('') }
 
   async function extract(file) {
@@ -120,7 +127,7 @@ function fill(data) { setForm({ ...empty, ...data, amount: String(data.amount ??
   async function submit(event) {
     event.preventDefault(); setSaving(true); setStatus('')
     try {
-      const payload = { ...form, amount: Number(form.amount), source: form.source || 'manual' }
+      const payload = { ...form, amount: Number(form.amount), tags: form.tags.split(',').map(tag => tag.trim()).filter(Boolean), source: form.source || 'manual' }
       const response = editing ? await transactionApi.update(token, editing, payload) : await transactionApi.create(token, payload)
       const result = response.status === 204 ? {} : await response.json()
       if (response.status === 401) return onSessionExpired(result.message)
@@ -161,7 +168,7 @@ function fill(data) { setForm({ ...empty, ...data, amount: String(data.amount ??
     <section className="dashboard-welcome transaction-welcome"><div><div className="eyebrow"><span /> YOUR FINANCIAL LEDGER</div><h1>Transactions.</h1><p>Record and review the money coming in and going out.</p></div><div className="dashboard-mark">₹</div></section>
     <section className="transaction-grid">
       <form className="form-panel transaction-form" onSubmit={submit}>
-        <div className="eyebrow"><span /> {editing ? 'EDIT TRANSACTION' : 'ADD TRANSACTION'}</div><h2>{editing ? 'Update details.' : 'One simple entry.'}</h2>
+        <div className="eyebrow"><span /> {editing ? 'EDIT TRANSACTION' : 'ADD TRANSACTION'}</div><h2>{editing ? 'Update details.' : form.type === 'income' ? 'Record income.' : 'Record an expense.'}</h2>
         {!editing && <div className="transaction-types upload-modes" role="tablist" aria-label="Transaction input mode"><button type="button" className={mode === 'manual' ? 'selected' : ''} onClick={() => setMode('manual')}>Manual</button><button type="button" className={mode === 'document' ? 'selected' : ''} onClick={() => setMode('document')}>Image / PDF</button><button type="button" className={mode === 'csv' ? 'selected' : ''} onClick={() => setMode('csv')}>CSV statement</button></div>}
         {mode === 'document' && !editing && <label className="field receipt-upload"><span>Bill, invoice, or transaction screenshot</span><input type="file" accept="image/png,image/jpeg,image/webp,application/pdf,.pdf" onChange={event => extract(event.target.files?.[0])} disabled={extracting} /><small>PNG, JPEG, WebP, or PDF · up to 10 MB. Files are processed in memory and not stored.</small>{extracting && <small>Reading document…</small>}</label>}
         {documentInfo && mode !== 'csv' && <div className={`document-review ${form.paymentStatus === 'unpaid' ? 'unpaid' : ''}`} role="status">
@@ -191,14 +198,21 @@ function fill(data) { setForm({ ...empty, ...data, amount: String(data.amount ??
             <button type="button" onClick={importCsv} disabled={csvLoading || checkingDuplicates || Boolean(duplicateError) || !validCsvRows.length || !csvSelected.length}>{csvLoading ? 'Working…' : `Import ${mappedCsvRows.filter(({ row, transaction }) => csvSelected.includes(row.rowNumber) && transaction.amount > 0 && transaction.type && transaction.transactionDate).length} selected`}</button>
           </>}
         </div> : <>
-        <div className="transaction-types" role="group" aria-label="Transaction type"><button type="button" className={form.type === 'expense' ? 'selected' : ''} onClick={() => setForm(f => ({ ...f, type: 'expense' }))}>Expense</button><button type="button" className={form.type === 'income' ? 'selected' : ''} onClick={() => setForm(f => ({ ...f, type: 'income' }))}>Income</button></div>
-        <label className={`field ${documentInfo?.missingFields?.includes('amount') && !form.amount ? 'field-missing' : ''}`}><span>Amount (₹)</span><input name="amount" type="number" min="0.01" max="1000000000" step="0.01" value={form.amount} onChange={change} required /></label>
-        <label className="field"><span>Category</span><select name="category" value={form.category} onChange={change} required>{categories.map(item => <option key={item}>{item}</option>)}</select></label>
-        <div className="field-row"><label className={`field ${documentInfo?.missingFields?.includes('merchant') && !form.merchant ? 'field-missing' : ''}`}><span>Merchant or description</span><input name="merchant" maxLength="120" value={form.merchant} onChange={change} placeholder="e.g. Campus café" /></label><label className="field"><span>Payment method</span><input name="paymentMethod" maxLength="40" value={form.paymentMethod} onChange={change} placeholder="UPI, cash, card…" /></label></div>
+        <div className="transaction-types" role="group" aria-label="Choose an entry form"><button type="button" className={form.type === 'expense' ? 'selected' : ''} aria-pressed={form.type === 'expense'} onClick={() => setForm(f => ({ ...f, type: 'expense', category: expenseCategories.includes(f.category) ? f.category : 'Food' }))}>Expense</button><button type="button" className={form.type === 'income' ? 'selected' : ''} aria-pressed={form.type === 'income'} onClick={() => setForm(f => ({ ...f, type: 'income', category: incomeCategories.includes(f.category) ? f.category : 'Allowance' }))}>Income</button></div>
+        <label className={`field ${documentInfo?.missingFields?.includes('amount') && !form.amount ? 'field-missing' : ''}`}><span>Amount (₹)</span><input name="amount" type="number" min="0.01" max="1000000000" step="0.01" value={form.amount} onChange={change} placeholder="e.g. 250" required /></label>
+        {form.type === 'expense' ? <section className="transaction-entry-fields expense-entry" aria-label="Expense form">
+          <label className="field"><span>Expense category</span><select name="category" value={form.category} onChange={change} required>{expenseCategories.map(item => <option key={item}>{item}</option>)}</select></label>
+          <div className="field-row"><label className={`field ${documentInfo?.missingFields?.includes('merchant') && !form.merchant ? 'field-missing' : ''}`}><span>Merchant or store</span><input name="merchant" maxLength="120" value={form.merchant} onChange={change} placeholder="e.g. Campus café" /></label><label className="field"><span>Payment method <b aria-hidden="true">*</b></span><input name="paymentMethod" maxLength="40" value={form.paymentMethod} onChange={change} placeholder="UPI, cash, card…" required /></label></div>
+          <label className="field"><span>Payment status</span><select name="paymentStatus" value={form.paymentStatus} onChange={change}><option value="paid">Paid</option><option value="unpaid">Unpaid / due</option><option value="unknown">Unknown — review needed</option></select></label>
+        </section> : <section className="transaction-entry-fields income-entry" aria-label="Income form">
+          <label className="field"><span>Income type</span><select name="category" value={form.category} onChange={change} required>{incomeCategories.map(item => <option key={item}>{item}</option>)}</select></label>
+          <div className="field-row"><label className="field"><span>Received from</span><input name="merchant" maxLength="120" value={form.merchant} onChange={change} placeholder="e.g. University or employer" /></label><label className="field"><span>Payment method <b aria-hidden="true">*</b></span><input name="paymentMethod" maxLength="40" value={form.paymentMethod} onChange={change} placeholder="Bank transfer, cash…" required /></label></div>
+          <label className="field"><span>Receipt status</span><select name="paymentStatus" value={form.paymentStatus} onChange={change}><option value="paid">Received</option><option value="unpaid">Expected / pending</option><option value="unknown">Unknown — review needed</option></select></label>
+        </section>}
         <div className="field-row"><label className={`field ${documentInfo?.missingFields?.includes('date') && !form.transactionDate ? 'field-missing' : ''}`}><span>Date</span><input name="transactionDate" type="date" value={form.transactionDate} onChange={change} required /></label><label className="field"><span>Time <small>(optional)</small></span><input name="transactionTime" type="time" value={form.transactionTime} onChange={change} /></label></div>
-        <label className="field"><span>Payment status</span><select name="paymentStatus" value={form.paymentStatus} onChange={change}><option value="paid">Paid / completed</option><option value="unpaid">Unpaid / due</option><option value="unknown">Unknown — review needed</option></select></label>
-        <label className="field"><span>Reference number <small>(optional)</small></span><input name="transactionReference" maxLength="100" value={form.transactionReference} onChange={change} /></label>
-        <label className="field transaction-note"><span>Notes <small>(optional)</small></span><input name="notes" maxLength="500" value={form.notes} onChange={change} /></label>
+        <label className="field"><span>Reference number <small>(optional)</small></span><input name="transactionReference" maxLength="100" value={form.transactionReference} onChange={change} placeholder="e.g. UPI transaction ID" /></label>
+        <label className="field"><span>Tags <small>(optional)</small></span><input name="tags" maxLength="200" value={form.tags} onChange={change} placeholder="e.g. College, urgent, academic" /></label>
+        <label className="field transaction-note"><span>Notes <small>(optional)</small></span><input name="notes" maxLength="500" value={form.notes} onChange={change} placeholder="Add a note to help you remember" /></label>
         <button type="submit" disabled={saving}>{saving ? 'Saving…' : editing ? 'Save changes' : 'Save transaction'} <span>↗</span></button>
         </>}
         {editing && <button type="button" className="back-link" onClick={() => { setEditing(''); setForm(empty) }}>Cancel edit</button>}
@@ -206,7 +220,7 @@ function fill(data) { setForm({ ...empty, ...data, amount: String(data.amount ??
       </form>
       <aside className="transaction-history"><div className="history-heading"><div><div className="eyebrow"><span /></div><h2>History</h2></div><span>{data.total} total</span></div>
         <div className="history-filters"><select aria-label="Filter type" value={filters.type} onChange={e => setFilters(f => ({ ...f, type: e.target.value }))}><option value="">All types</option><option value="income">Income</option><option value="expense">Expense</option></select><select aria-label="Filter category" value={filters.category} onChange={e => setFilters(f => ({ ...f, category: e.target.value }))}><option value="">All categories</option>{categories.map(c => <option key={c}>{c}</option>)}</select><input aria-label="Search transactions" placeholder="Search merchant…" value={filters.search} onChange={e => setFilters(f => ({ ...f, search: e.target.value }))} /><input aria-label="From date" type="date" value={filters.from} onChange={e => setFilters(f => ({ ...f, from: e.target.value }))} /><input aria-label="To date" type="date" value={filters.to} onChange={e => setFilters(f => ({ ...f, to: e.target.value }))} /></div>
-        {loading ? <p className="empty-history">Loading transactions…</p> : data.transactions.length === 0 ? <p className="empty-history">No transactions match this view.</p> : <div className="history-list">{data.transactions.map(item => <article className="history-item" key={item._id}><span className={`history-icon ${item.type}`}>{item.type === 'income' ? '+' : '−'}</span><span className="history-description"><strong>{item.merchant || item.description || item.category}</strong><small>{item.category} · {new Date(item.transactionDate).toLocaleDateString()} · {item.paymentMethod || item.source} · {item.paymentStatus}</small></span><strong className={item.type}>{item.type === 'income' ? '+' : '−'}{money(item.amount)}</strong><button className="link-btn" type="button" onClick={() => { setEditing(item._id); fill(item); setMode('manual') }}>Edit</button><button className="link-btn" type="button" onClick={() => remove(item)}>Delete</button></article>)}</div>}
+        {loading ? <p className="empty-history">Loading transactions…</p> : data.transactions.length === 0 ? <p className="empty-history">No transactions match this view.</p> : <div className="history-list">{data.transactions.map(item => <article className={`history-item ${item.roundUp ? 'has-round-up' : ''}`} key={item._id}><span className={`history-icon ${item.type}`}>{item.type === 'income' ? '+' : '−'}</span><span className="history-description"><strong>{item.merchant || item.description || item.category}</strong><small>{item.category} · {new Date(item.transactionDate).toLocaleDateString()} · {item.paymentMethod || item.source} · {item.paymentStatus}</small>{item.tags?.length > 0 && <small className="transaction-tags">{item.tags.map(tag => <span key={tag}>{tag}</span>)}</small>}{item.roundUp && <details className="roundup-details"><summary><strong>{item.roundUp.label}</strong><span>View breakdown</span></summary><dl><div><dt>Purchase amount</dt><dd>{money(item.roundUp.purchaseAmount)}</dd></div>{item.roundUp.increment && <div><dt>Round-up increment</dt><dd>₹{item.roundUp.increment}</dd></div>}<div><dt>Round-up contribution</dt><dd>{money(item.roundUp.savedAmount)}</dd></div><div><dt>Total cash impact</dt><dd>{money(item.roundUp.cashImpact)}</dd></div><div><dt>Savings destination</dt><dd>{item.roundUp.bucket}</dd></div><div><dt>Transfer status</dt><dd>{item.roundUp.status}{item.roundUp.reason ? ` · ${item.roundUp.reason.replaceAll('_', ' ')}` : ''}</dd></div></dl></details>}</span><strong className={item.type}>{item.type === 'income' ? '+' : '−'}{money(item.amount)}</strong><button className="link-btn" type="button" onClick={() => { setEditing(item._id); fill(item); setMode('manual') }}>Edit</button><button className="link-btn" type="button" onClick={() => remove(item)}>Delete</button></article>)}</div>}
         <div className="history-pagination"><button disabled={data.page <= 1} onClick={() => loadTransactions(data.page - 1)}>Previous</button><span>Page {data.page} of {Math.max(data.pages, 1)}</span><button disabled={data.page >= data.pages} onClick={() => loadTransactions(data.page + 1)}>Next</button></div>
       </aside>
     </section>

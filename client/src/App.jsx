@@ -5,14 +5,17 @@ import lockerArtwork from '../assets/locker.png'
 import notesArtwork from '../assets/notes.png'
 import piggyArtwork from '../assets/piggy.png'
 import welcomeAnimation from '../assets/web-gif.mp4'
-import { authApi, profileApi } from './api.js'
+import brandLogo from '../assets/logo.png'
+import authBrandLogo from '../assets/logo 2.jpeg'
+import { authApi, getApiRequestSnapshot, profileApi, subscribeToApiRequests } from './api.js'
+import { GlobalLoader } from './Loading.jsx'
 import Dashboard from './Dashboard.jsx'
 import Transactions from './Transactions.jsx'
 import CashFlow from './CashFlow.jsx'
 import MicroSavings from './MicroSavings.jsx'
 import SmartInvest from './SmartInvest.jsx'
 import Guardrails from './Guardrails.jsx'
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 
 const TOKEN_STORAGE_KEY = 'sprout_auth_token'
 
@@ -22,13 +25,15 @@ const pageForPath = path => ({ '/transactions': 'transactions', '/cash-flow': 'c
 
 const fields = [
   { name: 'allowance', label: 'Monthly allowance', hint: 'Pocket money from home', icon: '↗' },
-  { name: 'stipend', label: 'Monthly stipend', hint: 'Part-time work or scholarship', icon: '✳' },
+  { name: 'stipend', label: 'Monthly stipend', hint: 'Part-time work or scholarship', icon: '₹' },
   { name: 'fixedBills', label: 'Fixed monthly bills', hint: 'Hostel, mess, subscriptions', icon: '⌂' },
   { name: 'savingsGoal', label: 'Monthly savings goal', hint: 'A little goes a long way', icon: '◎' },
   { name: 'openingBalance', label: 'Opening balance', hint: 'Money already available', icon: '₹' }
 ]
 
 function App() {
+  const apiRequestState = useSyncExternalStore(subscribeToApiRequests, getApiRequestSnapshot, getApiRequestSnapshot)
+  const [showGlobalLoader, setShowGlobalLoader] = useState(false)
   const [token, setToken] = useState(() => localStorage.getItem(TOKEN_STORAGE_KEY) || '')
   const [user, setUser] = useState(null)
   const [checkingSession, setCheckingSession] = useState(() => Boolean(localStorage.getItem(TOKEN_STORAGE_KEY)))
@@ -44,6 +49,11 @@ function App() {
   const [form, setForm] = useState(initialForm)
   const [status, setStatus] = useState('')
   const [loading, setLoading] = useState(false)
+
+  useEffect(() => {
+    const timer = setTimeout(() => setShowGlobalLoader(apiRequestState.count > 0), apiRequestState.count > 0 ? 220 : 240)
+    return () => clearTimeout(timer)
+  }, [apiRequestState.count])
 
   useEffect(() => {
     const syncPage = () => setCurrentPage(pageForPath(window.location.pathname))
@@ -247,24 +257,28 @@ function App() {
     }
   }
 
-  return <main className={`page ${user ? '' : 'auth-page'}`}>
-    <header className="topbar">
-      <a className="brand" href="#home"><span className="brand-mark">S</span> Sprout</a>
-      <span className="top-note">A little more in control.</span>
-      {!user && (
-        <span className="step-tag"><span className="step-dot" /> {checkingSession ? 'CHECKING SESSION' : 'SIGN IN TO CONTINUE'}</span>
-      )}
+  return <><main className={`page ${user ? '' : 'auth-page'}`}>
+    <header className={`app-header ${user ? 'authenticated-header' : ''}`}>
+      <div className="topbar">
+        <a className="brand" href="#home"><img className="brand-logo" src={user ? brandLogo : authBrandLogo} alt="" aria-hidden="true" /><span>Sprout</span></a>
+        <span className="top-note">A little more in control.</span>
+        {!user && (
+          <span className="step-tag"><span className="step-dot" /> {checkingSession ? 'CHECKING SESSION' : 'SIGN IN TO CONTINUE'}</span>
+        )}
+      </div>
+      {user && <nav className="account-nav" aria-label="Account navigation">
+        <span className="account-name"><span className="step-dot" /> {user.name}</span>
+        <div className="account-nav-links">
+          <button type="button" className={`account-nav-link ${currentPage === 'dashboard' ? 'active' : ''}`} onClick={() => navigate('dashboard')}>Overview</button>
+          <button type="button" className={`account-nav-link ${currentPage === 'transactions' ? 'active' : ''}`} onClick={() => navigate('transactions')}>Transactions</button>
+          <button type="button" className={`account-nav-link ${currentPage === 'cash-flow' ? 'active' : ''}`} onClick={() => navigate('cash-flow')}>Cash flow</button>
+          <button type="button" className={`account-nav-link ${currentPage === 'micro-savings' ? 'active' : ''}`} onClick={() => navigate('micro-savings')}>Micro-savings</button>
+          <button type="button" className={`account-nav-link ${currentPage === 'smart-invest' ? 'active' : ''}`} onClick={() => navigate('smart-invest')}>Smart Invest</button>
+          <button type="button" className={`account-nav-link ${currentPage === 'guardrails' ? 'active' : ''}`} onClick={() => navigate('guardrails')}>Guardrails</button>
+        </div>
+        <button type="button" className="logout-btn" onClick={signOut}>Sign out</button>
+      </nav>}
     </header>
-    {user && <nav className="account-nav" aria-label="Account navigation">
-      <span className="account-name"><span className="step-dot" /> {user.name}</span>
-      <button type="button" className={`account-nav-link ${currentPage === 'dashboard' ? 'active' : ''}`} onClick={() => navigate('dashboard')}>Overview</button>
-      <button type="button" className={`account-nav-link ${currentPage === 'transactions' ? 'active' : ''}`} onClick={() => navigate('transactions')}>Transactions</button>
-      <button type="button" className={`account-nav-link ${currentPage === 'cash-flow' ? 'active' : ''}`} onClick={() => navigate('cash-flow')}>Cash flow</button>
-      <button type="button" className={`account-nav-link ${currentPage === 'micro-savings' ? 'active' : ''}`} onClick={() => navigate('micro-savings')}>Micro-savings</button>
-      <button type="button" className={`account-nav-link ${currentPage === 'smart-invest' ? 'active' : ''}`} onClick={() => navigate('smart-invest')}>Smart Invest</button>
-      <button type="button" className={`account-nav-link ${currentPage === 'guardrails' ? 'active' : ''}`} onClick={() => navigate('guardrails')}>Guardrails</button>
-      <button type="button" className="logout-btn" onClick={signOut}>Sign out</button>
-    </nav>}
     {user && currentPage === 'transactions' ? (
       <Transactions token={token} onBack={() => navigate('dashboard')} onSessionExpired={message => { localStorage.removeItem(TOKEN_STORAGE_KEY); setToken(''); setUser(null); setAuthStatus(message) }} />
     ) : user && currentPage === 'smart-invest' ? (
@@ -287,7 +301,7 @@ function App() {
         onGuardrails={() => navigate('guardrails')}
       />
     ) : (
-    <section className="layout" id="home">
+    <section className={`layout ${user ? 'profile-setup-layout' : ''}`} id="home">
       <aside className="intro auth-visual" aria-label="Sprout welcome animation">
         <div className="auth-artwork-stage">
           <img className="auth-art auth-art-graph" src={graphArtwork} alt="" aria-hidden="true" />
@@ -310,17 +324,17 @@ function App() {
               <h2>Signing you in…</h2>
               <p>Checking your Sprout session and loading your plan.</p>
             </div>
-            <div className="form-illustration"><span>₹</span><i>✳</i><b>↗</b></div>
+            <div className="form-illustration"><span>₹</span><i>₹</i><b>↗</b></div>
           </div>
         </section>
       ) : user ? (
         <section className="form-panel">
-          <div className="form-heading"><div><div className="eyebrow form-eyebrow"><span className="mini-line" /> GETTING STARTED</div><h2>Let’s get to know<br />your money.</h2><p>A few basics help us make a plan that fits your real life.</p></div><div className="form-illustration"><span>₹</span><i>✳</i><b>↗</b></div></div>
+          <div className="form-heading"><div><div className="eyebrow form-eyebrow"><span className="mini-line" /> GETTING STARTED</div><h2>Let’s get to know<br />your money.</h2><p>A few basics help us make a plan that fits your real life.</p></div><div className="form-illustration"><span>₹</span><i>₹</i><b>↗</b></div></div>
           <form onSubmit={submit}>
             <div className="field-row"><label className="field"><span>Your name</span><input name="name" value={form.name} onChange={update} placeholder="e.g. Aanya Sharma" required minLength="2" maxLength="60" /></label><label className="field"><span>Email address</span><input type="email" name="email" value={form.email} readOnly required maxLength="120" /></label></div>
             <div className="section-label"><span>THE MONTHLY NUMBERS</span><span>IN INDIAN RUPEES <b>₹</b></span></div>
             <div className="money-grid">{fields.map((field, index) => <label className="field money-field" key={field.name}><span><i>{field.icon}</i>{field.label}</span><div className="amount-wrap"><span>₹</span><input type="number" name={field.name} value={form[field.name]} onChange={update} placeholder={index === 1 ? '0' : '5,000'} min="0" max="10000000" step="1" required /></div><small>{field.hint}</small></label>)}</div>
-            <div className="plan-strip"><span className="plan-icon">✳</span><span><strong>Your plan starts with clarity.</strong><small>We’ll use these numbers to help you set a comfortable daily budget.</small></span><span className="plan-arrow">↗</span></div>
+            <div className="plan-strip"><span className="plan-icon">₹</span><span><strong>Your plan starts with clarity.</strong><small>We’ll use these numbers to help you set a comfortable daily budget.</small></span><span className="plan-arrow">↗</span></div>
             <div className="form-footer"><button type="submit" disabled={loading}>{loading ? 'Saving…' : 'Build my starting plan'} <span>↗</span></button></div>
             {status && <p className={`status ${status.startsWith('Your profile') ? 'success' : ''}`} role="status">{status}</p>}
           </form>
@@ -341,8 +355,10 @@ function App() {
       )}
     </section>
     )}
-    <footer className="page-footer"><span>SPROUT FINANCE <span>·</span> MADE FOR YOUR NEXT CHAPTER</span><span>YOUR MONEY, AT YOUR PACE <b>✳</b></span></footer>
+    <footer className="page-footer"><span>SPROUT FINANCE <span>·</span> MADE FOR YOUR NEXT CHAPTER</span><span>YOUR MONEY, AT YOUR PACE <b>₹</b></span></footer>
   </main>
+  {showGlobalLoader && <GlobalLoader detail={apiRequestState.detail} />}
+  </>
 }
 
 export default App

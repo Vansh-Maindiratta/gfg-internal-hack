@@ -5,6 +5,7 @@ const microSavingsEventSchema = new mongoose.Schema({
   eventType: { type: String, enum: ['round_up', 'streak_reward'], required: true },
   outcome: { type: String, enum: ['deposited', 'skipped', 'reversed'], required: true },
   amountMinor: { type: Number, required: true, min: 0 },
+  roundUpIncrement: { type: Number, min: 2, max: 1000, default: null },
   reason: { type: String, enum: ['monthly_cap', 'cash_safety_floor', 'insufficient_balance', 'no_round_up', 'zero_surplus', 'duplicate', ''], default: '' },
   bucket: { type: String, default: '' },
   linkedTransactionId: { type: mongoose.Schema.Types.ObjectId, ref: 'Transaction', default: null },

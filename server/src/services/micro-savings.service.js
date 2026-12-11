@@ -5,6 +5,7 @@ import { SavingsTransaction } from '../models/SavingsTransaction.js'
 import { StreakDay } from '../models/StreakDay.js'
 import { Transaction } from '../models/Transaction.js'
 import { Profile } from '../models/Profile.js'
+import { SproutPointEvent } from '../models/SproutPointEvent.js'
 import { transactionRepository } from '../repositories/transaction.repository.js'
 import {
   calculateDailySafeToSpendMinor,
@@ -17,6 +18,7 @@ import {
   localMonthKey,
   previousLocalDate
 } from './micro-savings-core.js'
+import { sproutPointValues, streakPointMilestones } from '../config/sprout-points.js'
 
 const defaults = {
   roundUpsEnabled: false,
@@ -33,6 +35,19 @@ const defaults = {
   cashSafetyFloor: 500,
   timezone: 'Asia/Kolkata'
 }
+
+const badgeCatalog = [
+  { id: 'first-step', name: 'First Step', description: 'Complete your first verified low-spend day.', requirement: '1 qualifying day' },
+  { id: 'consistent-saver', name: 'Consistent Saver', description: 'Reach a 7-day low-spend streak.', requirement: '7-day streak' },
+  { id: 'discipline-master', name: 'Discipline Master', description: 'Reach a 14-day low-spend streak.', requirement: '14-day streak' },
+  { id: 'savings-champion', name: 'Savings Champion', description: 'Complete a 30-day savings challenge.', requirement: 'Complete a 30-day challenge' },
+  { id: 'first-500-saved', name: 'First ₹500 saved', description: 'Reach ₹500 in completed savings contributions.', requirement: 'Save ₹500 in completed contributions' },
+  { id: 'first-month-within-budget', name: 'First month within budget', description: 'Keep a completed month’s paid spending within your current monthly plan.', requirement: 'Finish a month within your plan' },
+  { id: 'round-up-rookie', name: 'Round-up Rookie', description: 'Make your first verified expense round-up.', requirement: '1 successful round-up' },
+  { id: 'goal-getter', name: 'Goal Getter', description: 'Complete a personal savings challenge.', requirement: 'Complete any challenge' }
+]
+
+const milestonePoints = new Map(streakPointMilestones.map(item => [item.days, item]))
 
 const minor = amount => Math.round(Number(amount || 0) * 100)
 const userLocks = new Map()
@@ -69,9 +84,10 @@ async function getRule(userId) {
 async function savingsTotals(userId) {
   const oid = new mongoose.Types.ObjectId(userId)
   const amtExpr = { $ifNull: ['$amountMinor', { $round: [{ $multiply: ['$amount', 100] }, 0] }] }
+  const completedFilter = { $or: [{ status: 'completed' }, { status: { $exists: false } }] }
   const [totals = {}, bucketRows = []] = await Promise.all([
     SavingsTransaction.aggregate([
-      { $match: { userId: oid } },
+      { $match: { userId: oid, ...completedFilter } },
       {
         $group: {
           _id: null,
@@ -85,7 +101,7 @@ async function savingsTotals(userId) {
       }
     ]).then(rows => rows[0] || {}),
     SavingsTransaction.aggregate([
-      { $match: { userId: oid } },
+      { $match: { userId: oid, ...completedFilter } },
       {
         $group: {
           _id: { $ifNull: ['$bucket', 'General Savings'] },
@@ -123,7 +139,7 @@ async function syncRuleBalances(userId, monthKey) {
   const oid = new mongoose.Types.ObjectId(userId)
   const amtExpr = { $ifNull: ['$amountMinor', { $round: [{ $multiply: ['$amount', 100] }, 0] }] }
   const [agg = {}] = await SavingsTransaction.aggregate([
-    { $match: { userId: oid } },
+    { $match: { userId: oid, $or: [{ status: 'completed' }, { status: { $exists: false } }] } },
     {
       $group: {
         _id: null,
@@ -178,6 +194,136 @@ async function saveEvent(event) {
   }
 }
 
+async function awardPointEvent(userId, event) {
+  try {
+    await SproutPointEvent.create({ userId, ...event })
+    return true
+  } catch (error) {
+    if (error.code === 11000) return false
+    throw error
+  }
+}
+
+async function awardVerifiedStreakPoints(userId, timeline, challengeStartDate) {
+  const awarded = []
+  for (const day of timeline.days) {
+    if (!day.finalized || !day.qualified || !challengeStartDate || day.localDate < challengeStartDate) continue
+    const dailyKey = `qualifying-day:${day.localDate}`
+    if (await awardPointEvent(userId, {
+      eventKey: dailyKey,
+      eventType: 'daily',
+      points: sproutPointValues.qualifyingDay,
+      title: 'Qualifying low-spend day',
+      description: 'Your verified spending stayed within the challenge limit.',
+      localDate: day.localDate
+    })) awarded.push({ eventKey: dailyKey, points: sproutPointValues.qualifyingDay })
+
+    await awardPointEvent(userId, {
+      eventKey: 'badge:first-step', eventType: 'badge', points: 0,
+      title: 'First Step badge unlocked', description: 'You completed your first qualifying day.',
+      localDate: day.localDate, badgeId: 'first-step'
+    })
+
+    const milestone = milestonePoints.get(day.streakCountOnDay)
+    if (!milestone) continue
+    const eventKey = `milestone:${milestone.days}:${day.streakStartOnDay || day.localDate}`
+    if (await awardPointEvent(userId, {
+      eventKey, eventType: 'milestone', points: milestone.points,
+      title: milestone.title, description: `Verified ${milestone.days} consecutive qualifying days.`,
+      localDate: day.localDate
+    })) awarded.push({ eventKey, points: milestone.points })
+
+    const badgeId = milestone.days === 7 ? 'consistent-saver' : milestone.days === 14 ? 'discipline-master' : ''
+    if (badgeId) await awardPointEvent(userId, {
+      eventKey: `badge:${badgeId}`, eventType: 'badge', points: 0,
+      title: `${badgeCatalog.find(badge => badge.id === badgeId)?.name} badge unlocked`,
+      description: milestone.title, localDate: day.localDate, badgeId
+    })
+  }
+  return awarded
+}
+
+async function updateChallengeProgress(userId, rule, timeline, now) {
+  const challenge = rule.activeChallenge
+  if (!challenge || !['active', 'completed'].includes(challenge.status)) return challenge || null
+  const previousStatus = challenge.status
+  const completedDays = timeline.days.filter(day =>
+    day.localDate >= challenge.startDate && day.finalized && day.qualified
+  ).length
+  const nextStatus = completedDays >= challenge.durationDays ? 'completed' : 'active'
+  const updated = await MicroSavingsRule.findOneAndUpdate(
+    { userId, 'activeChallenge._id': challenge._id, 'activeChallenge.status': { $in: ['active', 'completed'] } },
+    { $set: {
+      'activeChallenge.completedDays': completedDays,
+      'activeChallenge.status': nextStatus,
+      ...(nextStatus === 'completed' ? { 'activeChallenge.completedAt': challenge.completedAt || now } : { 'activeChallenge.completedAt': null })
+    } },
+    { new: true }
+  ).lean()
+  const result = updated?.activeChallenge || { ...challenge, completedDays, status: nextStatus }
+  const challengeKey = `challenge-30:${String(challenge._id)}`
+  if (previousStatus === 'completed' && nextStatus !== 'completed' && challenge.durationDays === 30) {
+    const priorAward = await SproutPointEvent.findOne({ userId, eventKey: challengeKey }).lean()
+    if (priorAward?.points > 0) {
+      await awardPointEvent(userId, {
+        eventKey: `reversal:${challengeKey}`, eventType: 'reversal', points: -priorAward.points,
+        title: 'Adjusted: 30-day challenge complete', description: 'A verified day changed, so this challenge no longer has 30 completed days.',
+        localDate: timeline.days.at(-1)?.localDate || challenge.startDate, sourceEventKey: challengeKey
+      })
+    }
+  }
+  if (nextStatus === 'completed' && previousStatus !== 'completed') {
+    const id = String(challenge._id)
+    await awardPointEvent(userId, {
+      eventKey: `badge:goal-getter:${id}`, eventType: 'badge', points: 0,
+      title: 'Goal Getter badge unlocked', description: `Completed “${challenge.goalName}”.`,
+      localDate: timeline.days.at(-1)?.localDate || challenge.startDate, badgeId: 'goal-getter'
+    })
+    if (challenge.durationDays === 30) {
+      await awardPointEvent(userId, {
+        eventKey: challengeKey, eventType: 'challenge', points: sproutPointValues.challenge30,
+        title: '30-day challenge complete', description: `Completed the “${challenge.goalName}” challenge.`,
+        localDate: timeline.days.at(-1)?.localDate || challenge.startDate
+      })
+      await awardPointEvent(userId, {
+        eventKey: 'badge:savings-champion', eventType: 'badge', points: 0,
+        title: 'Savings Champion badge unlocked', description: 'Completed a 30-day savings challenge.',
+        localDate: timeline.days.at(-1)?.localDate || challenge.startDate, badgeId: 'savings-champion'
+      })
+    }
+  }
+  return result
+}
+
+async function awardRoundUpBadge(userId, localDate) {
+  await awardPointEvent(userId, {
+    eventKey: 'badge:round-up-rookie', eventType: 'badge', points: 0,
+    title: 'Round-up Rookie badge unlocked', description: 'Your first round-up reached the savings bucket.',
+    localDate, badgeId: 'round-up-rookie'
+  })
+}
+
+async function reverseInvalidPointAwards(userId, timeline) {
+  const awards = await SproutPointEvent.find({ userId, eventType: { $in: ['daily', 'milestone'] }, points: { $gt: 0 } }).lean()
+  const byDate = new Map(timeline.days.map(day => [day.localDate, day]))
+  for (const event of awards) {
+    const day = byDate.get(event.localDate)
+    const isStillValid = event.eventType === 'daily'
+      ? Boolean(day?.finalized && day.qualified)
+      : Boolean(day?.finalized && day.qualified && day.streakCountOnDay === Number(event.eventKey.split(':')[1]))
+    if (isStillValid) continue
+    await awardPointEvent(userId, {
+      eventKey: `reversal:${event.eventKey}`,
+      eventType: 'reversal',
+      points: -event.points,
+      title: `Adjusted: ${event.title}`,
+      description: 'A recorded expense changed, so this earlier points award no longer meets the challenge rules.',
+      localDate: event.localDate,
+      sourceEventKey: event.eventKey
+    })
+  }
+}
+
 async function recordReversalEvent(userId, source, amountMinor, linkedTransactionId, ledgerKey, localDateOverride = '', bucket = '') {
   const reversal = await SavingsTransaction.findOne({ userId, idempotencyKey: ledgerKey }).lean()
   if (!reversal) return
@@ -229,6 +375,7 @@ async function createAutomaticDeposit({ userId, email, rule, eventType, amountMi
       outcome: priorEvent.outcome,
       reason: priorEvent.reason,
       amountMinor: priorEvent.amountMinor,
+      roundUpIncrement: priorEvent.roundUpIncrement ?? null,
       savingsTransactionId: priorEvent.savingsTransactionId
     }
   }
@@ -242,6 +389,7 @@ async function createAutomaticDeposit({ userId, email, rule, eventType, amountMi
       eventType,
       outcome: 'deposited',
       amountMinor: existing.amountMinor ?? minor(existing.amount),
+      roundUpIncrement: eventType === 'round_up' ? rule.roundUpIncrement : null,
       bucket: existing.bucket || targetBucket,
       linkedTransactionId,
       savingsTransactionId: existing._id,
@@ -249,7 +397,8 @@ async function createAutomaticDeposit({ userId, email, rule, eventType, amountMi
       monthKey,
       idempotencyKey
     })
-    return { outcome: 'deposited', amountMinor: existing.amountMinor ?? minor(existing.amount), savingsTransactionId: existing._id }
+    if (eventType === 'round_up') await awardRoundUpBadge(userId, localDate)
+    return { outcome: 'deposited', amountMinor: existing.amountMinor ?? minor(existing.amount), roundUpIncrement: eventType === 'round_up' ? rule.roundUpIncrement : null, savingsTransactionId: existing._id }
   }
 
   const { skipReason, cash, savings, capMinor, cashFloorMinor } = await evaluateSkipReason({
@@ -266,6 +415,7 @@ async function createAutomaticDeposit({ userId, email, rule, eventType, amountMi
       eventType,
       outcome: 'skipped',
       amountMinor,
+      roundUpIncrement: eventType === 'round_up' ? rule.roundUpIncrement : null,
       reason: skipReason,
       bucket: targetBucket,
       linkedTransactionId,
@@ -273,7 +423,7 @@ async function createAutomaticDeposit({ userId, email, rule, eventType, amountMi
       monthKey,
       idempotencyKey
     })
-    return { outcome: 'skipped', reason: skipReason, amountMinor }
+    return { outcome: 'skipped', reason: skipReason, amountMinor, roundUpIncrement: eventType === 'round_up' ? rule.roundUpIncrement : null }
   }
 
   const reserved = await MicroSavingsRule.findOneAndUpdate(
@@ -287,7 +437,7 @@ async function createAutomaticDeposit({ userId, email, rule, eventType, amountMi
         ]
       }
     },
-    { $inc: { monthlyAutoSavedMinor: amountMinor, automaticSavingsBalanceMinor: amountMinor } },
+    { $inc: { monthlyAutoSavedMinor: amountMinor, automaticSavingsBalanceMinor: amountMinor, ledgerRevision: 1 } },
     { new: true }
   )
 
@@ -299,6 +449,7 @@ async function createAutomaticDeposit({ userId, email, rule, eventType, amountMi
       eventType,
       outcome: 'skipped',
       amountMinor,
+      roundUpIncrement: eventType === 'round_up' ? rule.roundUpIncrement : null,
       reason,
       bucket: targetBucket,
       linkedTransactionId,
@@ -306,7 +457,7 @@ async function createAutomaticDeposit({ userId, email, rule, eventType, amountMi
       monthKey,
       idempotencyKey
     })
-    return { outcome: 'skipped', reason, amountMinor }
+    return { outcome: 'skipped', reason, amountMinor, roundUpIncrement: eventType === 'round_up' ? rule.roundUpIncrement : null }
   }
 
   let saving
@@ -317,6 +468,7 @@ async function createAutomaticDeposit({ userId, email, rule, eventType, amountMi
       amount: Number((amountMinor / 100).toFixed(2)),
       amountMinor,
       source: eventType,
+      roundUpIncrement: eventType === 'round_up' ? rule.roundUpIncrement : null,
       bucket: targetBucket,
       localDate,
       linkedTransactionId,
@@ -336,6 +488,7 @@ async function createAutomaticDeposit({ userId, email, rule, eventType, amountMi
           eventType,
           outcome: 'deposited',
           amountMinor: duplicate.amountMinor ?? minor(duplicate.amount),
+          roundUpIncrement: eventType === 'round_up' ? rule.roundUpIncrement : null,
           bucket: duplicate.bucket || targetBucket,
           linkedTransactionId,
           savingsTransactionId: duplicate._id,
@@ -343,7 +496,8 @@ async function createAutomaticDeposit({ userId, email, rule, eventType, amountMi
           monthKey,
           idempotencyKey
         })
-        return { outcome: 'deposited', amountMinor: duplicate.amountMinor ?? minor(duplicate.amount), savingsTransactionId: duplicate._id }
+        if (eventType === 'round_up') await awardRoundUpBadge(userId, localDate)
+        return { outcome: 'deposited', amountMinor: duplicate.amountMinor ?? minor(duplicate.amount), roundUpIncrement: eventType === 'round_up' ? rule.roundUpIncrement : null, savingsTransactionId: duplicate._id }
       }
       return { outcome: 'duplicate' }
     }
@@ -356,6 +510,7 @@ async function createAutomaticDeposit({ userId, email, rule, eventType, amountMi
     eventType,
     outcome: 'deposited',
     amountMinor,
+    roundUpIncrement: eventType === 'round_up' ? rule.roundUpIncrement : null,
     bucket: targetBucket,
     linkedTransactionId,
     savingsTransactionId: saving._id,
@@ -363,7 +518,8 @@ async function createAutomaticDeposit({ userId, email, rule, eventType, amountMi
     monthKey,
     idempotencyKey
   })
-  return { outcome: 'deposited', amountMinor, savingsTransactionId: saving._id }
+  if (eventType === 'round_up') await awardRoundUpBadge(userId, localDate)
+  return { outcome: 'deposited', amountMinor, roundUpIncrement: eventType === 'round_up' ? rule.roundUpIncrement : null, savingsTransactionId: saving._id }
 }
 
 async function roundUpExpense(userId, email, rule, transaction) {
@@ -372,7 +528,7 @@ async function roundUpExpense(userId, email, rule, transaction) {
   const localDate = localDateKey(new Date(transaction.transactionDate), rule.timezone)
   const idempotencyKey = `round_up:${transaction._id}:${transaction.__v || 0}:${new Date(transaction.updatedAt || transaction.createdAt).getTime()}:${transaction.amountMinor}:${rule.roundUpIncrement}`
   if (!amountMinor) {
-    return { outcome: 'skipped', reason: 'no_round_up', amountMinor: 0 }
+    return { outcome: 'skipped', reason: 'no_round_up', amountMinor: 0, roundUpIncrement: rule.roundUpIncrement }
   }
   return createAutomaticDeposit({
     userId,
@@ -380,6 +536,7 @@ async function roundUpExpense(userId, email, rule, transaction) {
     rule,
     eventType: 'round_up',
     amountMinor,
+    roundUpIncrement: rule.roundUpIncrement,
     linkedTransactionId: transaction._id,
     localDate,
     idempotencyKey,
@@ -488,12 +645,17 @@ async function syncStreakStateLocked(userId, email, now = new Date()) {
     if (item.localDate <= today && item.finalized) candidateDates.add(item.localDate)
   }
 
-  const dayRecords = [...candidateDates].map(localDate => ({
-    localDate,
-    spendMinor: spendByDate.get(localDate) || 0,
-    hasExpenses: hasExpensesDates.has(localDate),
-    finalized: Boolean(existingByDate.get(localDate)?.finalized)
-  }))
+  const dayRecords = [...candidateDates].map(localDate => {
+    const existing = existingByDate.get(localDate)
+    const spendMinor = spendByDate.get(localDate) || 0
+    const finalized = Boolean(existing?.finalized) && (existing?.verifiedSpendMinor == null || existing.verifiedSpendMinor === spendMinor)
+    return {
+      localDate,
+      spendMinor,
+      hasExpenses: hasExpensesDates.has(localDate),
+      finalized
+    }
+  })
 
   const timeline = computeStreakTimeline({ today, dayRecords, rule, profile })
 
@@ -535,6 +697,10 @@ async function syncStreakStateLocked(userId, email, now = new Date()) {
       if (activeSaving) {
         savingsDepositedMinor = activeSaving.amountMinor ?? minor(activeSaving.amount)
         savingsStatus = 'deposited'
+      } else if (rule.activeChallenge) {
+        // The challenge rewards consistency with SP; only enabled round-ups
+        // move real money into the savings ledger.
+        savingsStatus = 'none'
       } else {
         const { skipReason: previewSkip } = await evaluateSkipReason({
           userId,
@@ -633,6 +799,12 @@ async function syncStreakStateLocked(userId, email, now = new Date()) {
 
   if (bulkOps.length) await StreakDay.bulkWrite(bulkOps)
 
+  const pointAwards = rule.activeChallenge?.status !== 'active'
+    ? []
+    : await awardVerifiedStreakPoints(userId, timeline, rule.activeChallenge.startDate)
+  await reverseInvalidPointAwards(userId, timeline)
+  const activeChallenge = await updateChallengeProgress(userId, rule, timeline, now)
+
   const synced = await syncRuleBalances(userId, monthKey)
   const updatedRule = await MicroSavingsRule.findOneAndUpdate(
     { userId: oid },
@@ -644,13 +816,14 @@ async function syncStreakStateLocked(userId, email, now = new Date()) {
         lastQualifyingLocalDate: timeline.lastQualifyingLocalDate,
         lastEvaluatedLocalDate: today,
         totalQualifyingDays: timeline.totalQualifyingDays,
-        totalStreakSavingsMinor: synced.totalStreakSavingsMinor
+        totalStreakSavingsMinor: synced.totalStreakSavingsMinor,
+        ...(activeChallenge ? { activeChallenge } : {})
       }
     },
     { new: true }
   ).lean()
 
-  return { rule: updatedRule, timeline, profile, rewards }
+  return { rule: updatedRule, timeline, profile, rewards, pointAwards }
 }
 
 function validateSettings(input) {
@@ -688,7 +861,9 @@ function buildFeedback({ rule, timeline, todayDay, effectiveDailyLimit }) {
     return 'Enable low-spend streak rewards to start tracking qualifying days and automatic savings.'
   }
   if (timeline.todayStatus === 'qualified') {
-    const parts = ['Great! You completed a low-spending day.']
+    const parts = [todayDay?.finalized
+      ? 'Great! You completed a verified low-spending day.'
+      : 'Your spending is within the limit. Finalize today to confirm it and earn points.']
     if (timeline.currentStreak >= 2) parts.push(`Your current low-spending streak is ${timeline.currentStreak} days!`)
     if (todayDay?.savingsDepositedMinor > 0) {
       parts.push(`You saved ₹${Number((todayDay.savingsDepositedMinor / 100).toFixed(2))} through your low-spending streak.`)
@@ -707,6 +882,78 @@ function buildFeedback({ rule, timeline, todayDay, effectiveDailyLimit }) {
 }
 
 export const microSavingsService = {
+  async saveChallenge(userId, input, email, now = new Date()) {
+    await withUserLock(userId, async () => {
+      const rule = await getRule(userId)
+      const goalName = String(input?.goalName || '').trim()
+      const rewardName = String(input?.rewardName || '').trim()
+      const durationDays = Number(input?.durationDays)
+      const targetAmount = Number(input?.targetAmount || 0)
+      const difficulty = input?.difficulty
+      const percentages = { easy: 90, balanced: 80, challenging: 70 }
+      const thresholdPercent = difficulty === 'custom' ? Number(input?.thresholdPercent) : percentages[difficulty]
+      const timezone = rule.timezone || 'Asia/Kolkata'
+      const roundUpIncrement = Number(input.roundUpIncrement || rule.roundUpIncrement || 10)
+      if (!goalName || goalName.length > 80) throw Object.assign(new Error('Enter a goal name up to 80 characters.'), { status: 400 })
+      if (rewardName.length > 100) throw Object.assign(new Error('Keep your personal reward under 100 characters.'), { status: 400 })
+      if (!Number.isInteger(durationDays) || durationDays < 7 || durationDays > 180) throw Object.assign(new Error('Choose a challenge length from 7 to 180 days.'), { status: 400 })
+      if (!Number.isFinite(targetAmount) || targetAmount < 0 || targetAmount > 10000000) throw Object.assign(new Error('Enter a valid optional savings target.'), { status: 400 })
+      if (!Number.isFinite(thresholdPercent) || thresholdPercent < 10 || thresholdPercent > 100) throw Object.assign(new Error('Choose a spending limit from 10% to 100%.'), { status: 400 })
+      if (!['easy', 'balanced', 'challenging', 'custom'].includes(difficulty)) throw Object.assign(new Error('Choose a challenge difficulty.'), { status: 400 })
+      if (!Number.isInteger(roundUpIncrement) || roundUpIncrement < 2 || roundUpIncrement > 1000) throw Object.assign(new Error('Choose a round-up amount between ₹2 and ₹1,000.'), { status: 400 })
+      if (rule.activeChallenge?.status === 'active' && !input?.confirmReplace) {
+        throw Object.assign(new Error('Confirm before replacing your active challenge.'), { status: 409 })
+      }
+      const savings = await savingsTotals(userId)
+      const currentBucket = savings.buckets.find(bucket => bucket.name === (rule.savingsBucket || 'Short-Term Savings'))
+      const challenge = {
+        goalName,
+        rewardName,
+        targetAmountMinor: minor(targetAmount),
+        startingSavingsMinor: currentBucket?.balanceMinor || 0,
+        durationDays,
+        difficulty,
+        thresholdPercent,
+        startDate: localDateKey(now, timezone),
+        completedDays: 0,
+        status: 'active',
+        completedAt: null
+      }
+      await MicroSavingsRule.findOneAndUpdate({ userId }, { $set: {
+        activeChallenge: challenge,
+        streakRewardsEnabled: input.lowSpendingEnabled !== false,
+        dailyProgressEnabled: input.dailyProgressEnabled !== false,
+        roundUpsEnabled: Boolean(input.roundUpsEnabled),
+        roundUpIncrement,
+        limitMode: 'safe_to_spend_percent',
+        thresholdPercent,
+        timezone
+      } }, { new: true, runValidators: true })
+      await syncStreakStateLocked(userId, email, now)
+    })
+    return this.getStatus(userId, email, now)
+  },
+
+  async setChallengeStatus(userId, email, status, now = new Date()) {
+    if (!['active', 'paused', 'abandoned'].includes(status)) throw Object.assign(new Error('Choose a valid challenge action.'), { status: 400 })
+    await withUserLock(userId, async () => {
+      const rule = await getRule(userId)
+      const challenge = rule.activeChallenge
+      if (!challenge) throw Object.assign(new Error('Create a challenge first.'), { status: 404 })
+      if (challenge.status === 'completed' || challenge.status === 'abandoned') throw Object.assign(new Error('This challenge has already ended.'), { status: 409 })
+      await MicroSavingsRule.findOneAndUpdate(
+        { userId, 'activeChallenge._id': challenge._id },
+        { $set: {
+          'activeChallenge.status': status,
+          streakRewardsEnabled: status === 'active'
+        } },
+        { new: true }
+      )
+      await syncStreakStateLocked(userId, email, now)
+    })
+    return this.getStatus(userId, email, now)
+  },
+
   async updateRules(userId, input, email) {
     await withUserLock(userId, async () => {
       const changes = validateSettings(input)
@@ -729,9 +976,25 @@ export const microSavingsService = {
       if (targetDate > today) {
         throw Object.assign(new Error('Future dates cannot be finalized.'), { status: 400 })
       }
+      const beforeFinalize = await syncStreakStateLocked(userId, email, now)
+      const targetDay = beforeFinalize.timeline.days.find(day => day.localDate === targetDate)
+      const existingDays = targetDate < today ? await StreakDay.find({ userId }).lean() : []
+      if (targetDate < today) {
+        const existingDay = existingDays.find(day => day.localDate === targetDate)
+        const priorVerificationStillMatches = existingDay?.finalized && (
+          existingDay.verifiedSpendMinor == null || existingDay.verifiedSpendMinor === (targetDay?.spendMinor || 0)
+        )
+        if (!targetDay?.hasExpenses && !priorVerificationStillMatches) {
+          throw Object.assign(new Error('Past no-spend days can’t be confirmed later. You can finalize today or verify a past day with recorded expenses.'), { status: 400 })
+        }
+      }
       await StreakDay.findOneAndUpdate(
         { userId, localDate: targetDate },
-        { $set: { finalized: true, lastEvaluatedAt: now } },
+        { $set: {
+          finalized: true,
+          verifiedSpendMinor: targetDay?.spendMinor || 0,
+          lastEvaluatedAt: now
+        } },
         { upsert: true, new: true }
       )
       await syncStreakStateLocked(userId, email, now)
@@ -802,6 +1065,12 @@ export const microSavingsService = {
           .sort({ createdAt: -1 }).limit(20).lean()
       ])
 
+      const [pointEvents, badgeEvents, pointTotals] = await Promise.all([
+        SproutPointEvent.find({ userId: oid }).sort({ createdAt: -1 }).limit(30).lean(),
+        SproutPointEvent.find({ userId: oid, eventType: 'badge' }).lean(),
+        SproutPointEvent.aggregate([{ $match: { userId: oid } }, { $group: { _id: null, total: { $sum: '$points' } } }])
+      ])
+
       const safeTodayMinor = calculateDailySafeToSpendMinor({ localDate: today, profile })
       const effectiveThresholdMinor = calculateDailyThresholdMinor({ localDate: today, rule, profile })
       const effectiveDailyLimit = Number((effectiveThresholdMinor / 100).toFixed(2))
@@ -866,12 +1135,42 @@ export const microSavingsService = {
         manualMinor: 0
       }
 
+      let challenge = rule.activeChallenge || null
+      if (challenge) {
+        const earnedIntoBucketMinor = Math.max(0, activeBucket.balanceMinor - (challenge.startingSavingsMinor || 0))
+        const targetRemainingMinor = Math.max(0, (challenge.targetAmountMinor || 0) - earnedIntoBucketMinor)
+        const challengeStart = Date.parse(`${challenge.startDate || today}T12:00:00.000Z`)
+        const currentChallengeDay = Date.parse(`${today}T12:00:00.000Z`)
+        const challengeElapsedDays = Math.max(1, Math.floor((currentChallengeDay - challengeStart) / 86400000) + 1)
+        const averageSavedPerDayMinor = Math.floor(earnedIntoBucketMinor / challengeElapsedDays)
+        const estimatedTargetDate = (challenge.targetAmountMinor || 0) === 0
+          ? ''
+          : targetRemainingMinor === 0
+            ? today
+            : averageSavedPerDayMinor > 0
+              ? localDateKey(new Date(now.getTime() + Math.ceil(targetRemainingMinor / averageSavedPerDayMinor) * 86400000), timeZone)
+              : ''
+        challenge = {
+          ...challenge,
+          id: String(challenge._id || ''),
+          completedDays: challenge.completedDays || 0,
+          progressPercent: Math.min(100, Math.round(((challenge.completedDays || 0) / challenge.durationDays) * 100)),
+          targetSaved: Number((challenge.targetAmountMinor / 100).toFixed(2)),
+          savedTowardTarget: Number((earnedIntoBucketMinor / 100).toFixed(2)),
+          targetProgressPercent: challenge.targetAmountMinor > 0 ? Math.min(100, Math.round((earnedIntoBucketMinor / challenge.targetAmountMinor) * 100)) : null,
+          remainingToTarget: Number((targetRemainingMinor / 100).toFixed(2)),
+          estimatedTargetDate
+        }
+      }
+      const unlockedBadgeIds = new Set(badgeEvents.map(event => event.badgeId))
+
       const monthlyAutoSavedMinor = rule.capMonthKey === monthKey ? (rule.monthlyAutoSavedMinor || 0) : 0
       const feedback = buildFeedback({ rule, timeline, todayDay, effectiveDailyLimit })
 
       return {
         rules: {
           roundUpsEnabled: rule.roundUpsEnabled,
+          dailyProgressEnabled: rule.dailyProgressEnabled !== false,
           roundUpIncrement: rule.roundUpIncrement,
           streakRewardsEnabled: rule.streakRewardsEnabled,
           limitMode: rule.limitMode || 'safe_to_spend_percent',
@@ -933,6 +1232,12 @@ export const microSavingsService = {
           streakReset: timeline.streakReset,
           feedback,
           history
+        },
+        challenge,
+        points: {
+          total: pointTotals[0]?.total || 0,
+          activity: pointEvents,
+          badges: badgeCatalog.map(badge => ({ ...badge, unlocked: unlockedBadgeIds.has(badge.id) }))
         },
         streakContributions: streakContributions.map(item => ({
           _id: item._id,

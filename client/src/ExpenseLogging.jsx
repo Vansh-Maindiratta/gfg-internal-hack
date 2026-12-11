@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { expenseApi } from './api.js'
+import MetricInfo from './MetricInfo.jsx'
+import { formatMoney as money } from './financialFormat.js'
 
-const money = value => `₹${Number(value || 0).toLocaleString('en-IN')}`
 
 function suggestedCategory(text) {
   const rules = [
@@ -94,7 +95,7 @@ function ExpenseLogging({ token, onSessionExpired }) {
   const total = expenses.reduce((sum, expense) => sum + expense.amount, 0)
 
   return <section className="expense-section">
-    <div className="expense-intro"><div><div className="eyebrow"><span /> EXPENSE LOGGING & IMPULSE DETECTION</div><h2>Keep an eye on daily spending.</h2><p>Log an expense or attach a receipt image. We’ll suggest a category and flag possible impulse spending.</p></div><div className="expense-total"><span>RECORDED EXPENSES</span><strong>{money(total)}</strong><small>Latest {expenses.length} shown</small></div></div>
+    <div className="expense-intro"><div><div className="eyebrow"><span /> EXPENSE LOGGING & IMPULSE DETECTION</div><h2>Keep an eye on daily spending.</h2><p>Log an expense or attach a receipt image. We’ll suggest a category and flag possible impulse spending.</p></div><div className="expense-total"><span className="metric-title">RECORDED EXPENSES <MetricInfo title="Recorded expenses">Total expense value in the list currently loaded on this page. This is not necessarily your all-time expense total.</MetricInfo></span><strong>{money(total)}</strong><small>Latest {expenses.length} shown</small></div></div>
     <div className="expense-grid">
       <form className="form-panel expense-form" onSubmit={submit}>
         <h3>Log an expense</h3>

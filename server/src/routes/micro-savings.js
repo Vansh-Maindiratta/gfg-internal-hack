@@ -15,6 +15,16 @@ router.put('/rules', async (request, response, next) => {
   catch (error) { return next(error) }
 })
 
+router.put('/challenge', async (request, response, next) => {
+  try { return response.json(await microSavingsService.saveChallenge(request.user.id, request.body, request.user.email)) }
+  catch (error) { return next(error) }
+})
+
+router.post('/challenge/status', async (request, response, next) => {
+  try { return response.json(await microSavingsService.setChallengeStatus(request.user.id, request.user.email, request.body?.status)) }
+  catch (error) { return next(error) }
+})
+
 router.post('/finalize-day', async (request, response, next) => {
   try { return response.json(await microSavingsService.finalizeDay(request.user.id, request.user.email, request.body?.localDate)) }
   catch (error) { return next(error) }

@@ -5,16 +5,17 @@ import mongoose from 'mongoose'
 import passport from 'passport'
 import { fileURLToPath } from 'node:url'
 import { Profile } from './models/Profile.js'
-import { SavingsTransaction } from './models/SavingsTransaction.js'
 import { configurePassport } from './config/passport.js'
 import { requireAuth } from './middleware/auth.js'
 import authRoutes, { getSafeClientUrl } from './routes/auth.js'
 import transactionRoutes from './routes/transactions.js'
 import microSavingsRoutes from './routes/micro-savings.js'
-import { dashboardSummary } from './controllers/transaction.controller.js'
 import { getCashFlow } from './controllers/cashflow.controller.js'
 import investmentRoutes from './routes/investment.js'
 import guardrailsRoutes from './routes/guardrails.js'
+import savingsRoutes from './routes/savings.js'
+import { dashboardInsightsService } from './services/dashboard-insights.service.js'
+import { transactionService } from './services/transaction.service.js'
 
 export function createApp() {
   const app = express()
@@ -38,7 +39,13 @@ export function createApp() {
   app.use('/api/micro-savings', microSavingsRoutes)
   app.use('/api/investment', investmentRoutes)
   app.use('/api/guardrails', guardrailsRoutes)
-  app.get('/api/dashboard/summary', requireAuth, dashboardSummary)
+  app.use('/api/savings', savingsRoutes)
+  app.get('/api/dashboard/summary', requireAuth, async (request, response, next) => {
+    try {
+      const summary = await transactionService.summary(request.user.id, request.user.email)
+      return response.json({ ...summary, ...await dashboardInsightsService.get(request.user.id, summary) })
+    } catch (error) { return next(error) }
+  })
   app.get('/api/finance/cash-flow', requireAuth, getCashFlow)
 
   app.get('/api/profile', requireAuth, async (request, response) => {
@@ -49,6 +56,51 @@ export function createApp() {
       return response.status(200).json({ profile: profile || null })
     } catch {
       return response.status(500).json({ message: 'Could not load your profile.' })
+    }
+  })
+
+  app.get('/api/profile/budgets', requireAuth, async (request, response) => {
+    try {
+      const profile = await Profile.findOne({ $or: [{ userId: request.user.id }, { email: request.user.email }] }).select('categoryBudgets budgetAlertThresholds').lean()
+      const categoryBudgets = profile?.categoryBudgets instanceof Map ? Object.fromEntries(profile.categoryBudgets) : (profile?.categoryBudgets || {})
+      return response.json({ categoryBudgets, alertThresholds: profile?.budgetAlertThresholds?.length ? profile.budgetAlertThresholds : [50, 75, 90] })
+    } catch {
+      return response.status(500).json({ message: 'Could not load category budgets.' })
+    }
+  })
+
+  app.put('/api/profile/budgets', requireAuth, async (request, response) => {
+    try {
+      const allowed = ['Food', 'Transport', 'Housing', 'Education', 'Shopping', 'Health', 'Entertainment', 'Other']
+      const input = request.body?.categoryBudgets
+      const thresholdsInput = request.body?.alertThresholds
+      if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !allowed.includes(key))) {
+        return response.status(400).json({ message: 'Choose supported expense categories for your monthly budgets.' })
+      }
+      const categoryBudgets = {}
+      for (const [category, rawAmount] of Object.entries(input)) {
+        const amount = Number(rawAmount)
+        const amountMinor = Math.round(amount * 100)
+        if (!Number.isFinite(amount) || amount < 0 || amount > 10000000 || Math.abs(amount * 100 - amountMinor) > 0.00001) {
+          return response.status(400).json({ message: 'Budgets must be non-negative rupee amounts with up to two decimal places.' })
+        }
+        if (amountMinor > 0) categoryBudgets[category] = amountMinor / 100
+      }
+      if (!Array.isArray(thresholdsInput) || thresholdsInput.some(value => ![50, 75, 90].includes(Number(value)))) {
+        return response.status(400).json({ message: 'Choose one or more budget alert thresholds: 50%, 75%, or 90%.' })
+      }
+      const alertThresholds = [...new Set(thresholdsInput.map(Number))].sort((a, b) => a - b)
+      const profile = await Profile.findOneAndUpdate(
+        { $or: [{ userId: request.user.id }, { email: request.user.email }] },
+        { $set: { userId: request.user.id, categoryBudgets, budgetAlertThresholds: alertThresholds } },
+        { new: true, runValidators: true }
+      ).select('categoryBudgets budgetAlertThresholds')
+      if (!profile) return response.status(404).json({ message: 'Set up your monthly profile before saving category budgets.' })
+      const storedBudgets = profile.categoryBudgets instanceof Map ? Object.fromEntries(profile.categoryBudgets) : profile.categoryBudgets
+      return response.json({ categoryBudgets: storedBudgets, alertThresholds: profile.budgetAlertThresholds })
+    } catch (error) {
+      if (error.name === 'ValidationError' || error.name === 'CastError') return response.status(400).json({ message: 'Check the category budget amounts.' })
+      return response.status(500).json({ message: 'Could not save category budgets.' })
     }
   })
 
@@ -78,69 +130,6 @@ export function createApp() {
         return response.status(400).json({ message: 'Check the profile details and enter valid values.' })
       }
       return response.status(500).json({ message: 'Could not save the profile.' })
-    }
-  })
-
-  app.get('/api/savings', requireAuth, async (request, response) => {
-    try {
-      const oid = new mongoose.Types.ObjectId(request.user.id)
-      const [transactions, totals, bucketRows] = await Promise.all([
-        SavingsTransaction.find({ userId: request.user.id }).sort({ createdAt: -1 }).limit(100),
-        SavingsTransaction.aggregate([
-          { $match: { userId: oid } },
-          { $group: {
-            _id: null,
-            deposits: { $sum: { $cond: [{ $eq: ['$type', 'deposit'] }, '$amount', 0] } },
-            withdrawals: { $sum: { $cond: [{ $eq: ['$type', 'withdrawal'] }, '$amount', 0] } }
-          } }
-        ]).then(rows => rows[0] || {}),
-        SavingsTransaction.aggregate([
-          { $match: { userId: oid } },
-          { $group: {
-            _id: { $ifNull: ['$bucket', 'General Savings'] },
-            deposits: { $sum: { $cond: [{ $eq: ['$type', 'deposit'] }, '$amount', 0] } },
-            withdrawals: { $sum: { $cond: [{ $eq: ['$type', 'withdrawal'] }, '$amount', 0] } }
-          } }
-        ])
-      ])
-      const buckets = bucketRows.map(row => ({ name: row._id || 'General Savings', balance: Math.max(0, Number(((row.deposits || 0) - (row.withdrawals || 0)).toFixed(2))) }))
-      return response.json({ balance: Math.max(0, Number(((totals?.deposits || 0) - (totals?.withdrawals || 0)).toFixed(2))), buckets, transactions })
-    } catch {
-      return response.status(500).json({ message: 'Could not load your savings transactions.' })
-    }
-  })
-
-  app.post('/api/savings', requireAuth, async (request, response) => {
-    try {
-      const type = String(request.body.type || '')
-      const amount = Number(request.body.amount)
-      const note = String(request.body.note || '').trim()
-      const bucket = String(request.body.bucket || 'General Savings').trim() || 'General Savings'
-      if (!['deposit', 'withdrawal'].includes(type) || !Number.isFinite(amount) || amount < 1 || amount > 10000000 || !Number.isInteger(amount)) {
-        return response.status(400).json({ message: 'Choose add or remove and enter a whole rupee amount from ₹1 to ₹10,000,000.' })
-      }
-      if (note.length > 120) return response.status(400).json({ message: 'Notes must be 120 characters or fewer.' })
-      if (bucket.length > 60) return response.status(400).json({ message: 'Bucket name must be 60 characters or fewer.' })
-
-      const [totals] = await SavingsTransaction.aggregate([
-        { $match: { userId: new mongoose.Types.ObjectId(request.user.id) } },
-        { $group: {
-          _id: null,
-          deposits: { $sum: { $cond: [{ $eq: ['$type', 'deposit'] }, '$amount', 0] } },
-          withdrawals: { $sum: { $cond: [{ $eq: ['$type', 'withdrawal'] }, '$amount', 0] } }
-        } }
-      ])
-      const balance = (totals?.deposits || 0) - (totals?.withdrawals || 0)
-      if (type === 'withdrawal' && amount > balance) {
-        return response.status(400).json({ message: 'There is not enough money in savings for that withdrawal.' })
-      }
-      const transaction = await SavingsTransaction.create({ userId: request.user.id, type, amount, amountMinor: amount * 100, note, bucket })
-      return response.status(201).json({ transaction, balance: balance + (type === 'deposit' ? amount : -amount) })
-    } catch (error) {
-      if (error.name === 'ValidationError' || error.name === 'CastError') {
-        return response.status(400).json({ message: 'Check the transaction details and try again.' })
-      }
-      return response.status(500).json({ message: 'Could not save your transaction.' })
     }
   })
 

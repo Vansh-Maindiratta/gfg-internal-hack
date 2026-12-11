@@ -2,55 +2,18 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { recommendInvestment, simulateInvestment } from '../src/services/investment-core.js'
 
-const finance = (overrides = {}) => ({
-  summary: {
-    currentBalance: 10000,
-    savingsBalance: 5000,
-    monthlyBudgetRemaining: 1000,
-    categorySpending: [{ category: 'Housing', amount: 1000 }, { category: 'Food', amount: 300 }],
-    ...(overrides.summary || {})
-  },
-  profile: { fixedBills: 1500, ...(overrides.profile || {}) },
-  unpaidExpenses: overrides.unpaidExpenses || [],
-  prediction: { predictedMonthlySavings: 700, ...(overrides.prediction || {}) },
-  baselineMonthlySavings: overrides.baselineMonthlySavings ?? 1000,
-  predictionError: overrides.predictionError || ''
+test('investment learning options use risk and horizon only, not balances or affordability', () => {
+  const result = recommendInvestment({}, { riskPreference: 'moderate', horizonMonths: 12 })
+  assert.equal(result.status, 'options_available')
+  assert.deepEqual(result.suitableCategories.map(item => item.id), ['liquid', 'rd'])
+  assert.equal(Object.hasOwn(result, 'availableBalance'), false)
+  assert.equal(Object.hasOwn(result, 'suggestedMonthlyInvestment'), false)
 })
 
-test('investment eligibility caps monthly allocation by model, budget headroom, and post-obligation cash', () => {
-  const result = recommendInvestment(finance(), { riskPreference: 'low', horizonMonths: 12, emergencyMonths: 1 })
-  assert.equal(result.status, 'eligible')
-  assert.equal(result.suggestedMonthlyInvestment, 700)
-  assert.deepEqual(result.allocations.map(item => item.categoryId), ['liquid', 'rd'])
-  assert.equal(result.allocations.reduce((sum, item) => sum + item.monthlyAmount, 0), 700)
-  assert.ok(result.suggestedMonthlyInvestment <= result.availableAfterObligations)
-})
-
-test('insufficient emergency savings blocks investing before allocation', () => {
-  const result = recommendInvestment(finance({ summary: { savingsBalance: 200 } }), { riskPreference: 'moderate', horizonMonths: 12, emergencyMonths: 1 })
-  assert.equal(result.status, 'build-emergency-savings')
-  assert.equal(result.eligible, false)
-  assert.equal(result.allocations.length, 0)
-  assert.ok(result.emergencyGap > 0)
-})
-
-test('unpaid obligations are reserved and can make available surplus insufficient', () => {
-  const result = recommendInvestment(finance({ summary: { currentBalance: 250 }, unpaidExpenses: [{ category: 'Other', amount: 250 }] }), { riskPreference: 'low', horizonMonths: 12, emergencyMonths: 1 })
-  assert.equal(result.status, 'insufficient-surplus')
-  assert.equal(result.reservedObligations, 450)
-  assert.equal(result.suggestedMonthlyInvestment, 0)
-})
-
-test('negative model savings cannot be allocated even with cash and emergency savings', () => {
-  const result = recommendInvestment(finance({ prediction: { predictedMonthlySavings: 0 } }), { riskPreference: 'low', horizonMonths: 12, emergencyMonths: 1 })
-  assert.equal(result.status, 'insufficient-surplus')
-  assert.equal(result.suggestedMonthlyInvestment, 0)
-})
-
-test('short horizons exclude market-linked categories even for a high risk preference', () => {
-  const result = recommendInvestment(finance(), { riskPreference: 'high', horizonMonths: 3, emergencyMonths: 1 })
-  assert.equal(result.status, 'eligible')
+test('short horizons avoid showing long-horizon categories in the investment learning list', () => {
+  const result = recommendInvestment({}, { riskPreference: 'high', horizonMonths: 3 })
   assert.deepEqual(result.suitableCategories.map(item => item.id), ['liquid'])
+  assert.match(result.reason, /does not assess affordability/)
 })
 
 test('monthly contribution simulator handles zero, positive, and negative assumptions consistently', () => {
@@ -70,9 +33,34 @@ test('monthly contribution simulator handles zero, positive, and negative assump
   assert.ok(negative.estimatedGainOrLoss < 0)
 })
 
+test('investment projection compares three editable assumptions and includes the initial amount', () => {
+  const result = simulateInvestment({
+    categoryId: 'liquid',
+    initialInvestment: 1000,
+    monthlyContribution: 500,
+    durationMonths: 12,
+    scenarioRates: { conservative: 0, moderate: 12, optimistic: 18 }
+  })
+  assert.equal(result.totalInvested, 7000)
+  assert.equal(result.scenarios.length, 3)
+  assert.equal(result.scenarios[0].estimatedFinalValue, 7000)
+  assert.equal(result.estimatedFinalValue, result.scenarios[1].estimatedFinalValue)
+  assert.ok(result.scenarios[2].estimatedFinalValue > result.scenarios[1].estimatedFinalValue)
+  assert.equal(result.scenarios[1].projection[0].estimatedValue, 1000)
+  assert.equal(result.scenarios[1].projection.at(-1).month, 12)
+})
+
+test('investment projection supports zero principal and rejects invalid scenario assumptions', () => {
+  const zero = simulateInvestment({ categoryId: 'mutual', initialInvestment: 0, monthlyContribution: 0, durationMonths: 1, scenarioRates: { conservative: 0, moderate: 0, optimistic: 0 } })
+  assert.equal(zero.totalInvested, 0)
+  assert.equal(zero.estimatedFinalValue, 0)
+  assert.throws(() => simulateInvestment({ categoryId: 'index', initialInvestment: -1, monthlyContribution: 0, durationMonths: 12, scenarioRates: { conservative: 1, moderate: 2, optimistic: 3 } }), { status: 400 })
+  assert.throws(() => simulateInvestment({ categoryId: 'index', initialInvestment: 0, monthlyContribution: 0, durationMonths: 12, scenarioRates: { conservative: -91, moderate: 2, optimistic: 3 } }), { status: 400 })
+})
+
 test('recommendation and simulator reject invalid user inputs', () => {
-  assert.throws(() => recommendInvestment(finance(), { riskPreference: 'extreme' }), { status: 400 })
-  assert.throws(() => recommendInvestment(finance(), { horizonMonths: 0 }), { status: 400 })
+  assert.throws(() => recommendInvestment({}, { riskPreference: 'extreme' }), { status: 400 })
+  assert.throws(() => recommendInvestment({}, { horizonMonths: 0 }), { status: 400 })
   assert.throws(() => simulateInvestment({ categoryId: 'index', monthlyContribution: -1, durationMonths: 12, annualRate: 8 }), { status: 400 })
   assert.throws(() => simulateInvestment({ categoryId: 'unknown', monthlyContribution: 1, durationMonths: 12, annualRate: 8 }), { status: 400 })
   assert.throws(() => simulateInvestment({ categoryId: 'rd', monthlyContribution: 1, durationMonths: 12, annualRate: -100 }), { status: 400 })

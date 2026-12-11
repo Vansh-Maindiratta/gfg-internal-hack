@@ -30,6 +30,7 @@ export const guardrailsService = {
             userId: objectId,
             type: 'deposit',
             reversed: { $ne: true },
+            $or: [{ status: 'completed' }, { status: { $exists: false } }],
             createdAt: { $gte: monthStart }
           }
         },

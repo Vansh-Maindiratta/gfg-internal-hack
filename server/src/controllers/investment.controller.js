@@ -9,6 +9,10 @@ export const getInvestmentOverview = handle(async (req, res) => {
   res.json(result)
 })
 
+export const getInvestmentScenarios = handle(async (_req, res) => {
+  res.json(investmentService.scenarios())
+})
+
 export const getInvestmentRecommendation = handle(async (req, res) => {
   res.json(await investmentService.recommendation(req.user.id, req.user.email, req.body))
 })

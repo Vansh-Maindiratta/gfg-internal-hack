@@ -7,6 +7,7 @@ import { MicroSavingsEvent } from '../src/models/MicroSavingsEvent.js'
 import { StreakDay } from '../src/models/StreakDay.js'
 import { Transaction } from '../src/models/Transaction.js'
 import { Profile } from '../src/models/Profile.js'
+import { SproutPointEvent } from '../src/models/SproutPointEvent.js'
 import { transactionRepository } from '../src/repositories/transaction.repository.js'
 import { microSavingsService } from '../src/services/micro-savings.service.js'
 import {
@@ -79,6 +80,7 @@ test('calendar helpers use the configured local timezone', () => {
 test('savings rules and automatic ledger entries are owned by users and idempotency is uniquely indexed', () => {
   assert.equal(MicroSavingsRule.schema.path('userId').options.required, true)
   assert.equal(SavingsTransaction.schema.path('userId').options.required, true)
+  assert.equal(SproutPointEvent.schema.path('userId').options.required, true)
   const idempotencyIndex = SavingsTransaction.schema.indexes().find(([keys, options]) => keys.idempotencyKey === 1 && options.unique)
   assert.ok(idempotencyIndex)
   assert.equal(idempotencyIndex[1].partialFilterExpression.idempotencyKey.$gt, '')
@@ -86,6 +88,8 @@ test('savings rules and automatic ledger entries are owned by users and idempote
   assert.ok(dailyStreakIndex)
   assert.equal(dailyStreakIndex[1].partialFilterExpression.source, 'streak_reward')
   assert.equal(dailyStreakIndex[1].partialFilterExpression.reversed, false)
+  const pointIndex = SproutPointEvent.schema.indexes().find(([keys, options]) => keys.eventKey === 1 && options.unique)
+  assert.ok(pointIndex)
 })
 
 test('calculates 80% of daily safe-to-spend threshold from profile and falls back to custom limit', () => {
@@ -174,6 +178,7 @@ function createInMemoryStore() {
   const transactions = []
   const savingsTransactions = []
   const events = []
+  const points = []
   const streakDays = []
   const profiles = []
 
@@ -196,7 +201,7 @@ function createInMemoryStore() {
   })
 
   return {
-    rules, transactions, savingsTransactions, events, streakDays, profiles,
+    rules, transactions, savingsTransactions, events, points, streakDays, profiles,
     install(t) {
       t.mock.method(MicroSavingsRule, 'findOne', q => {
         const row = rules.find(r => matchUser(r, q))
@@ -221,7 +226,15 @@ function createInMemoryStore() {
             if (row.monthlyAutoSavedMinor + incAmt > capLimit) return null
             if ((cashAvailable - row.automaticSavingsBalanceMinor) - incAmt < floorLimit) return null
           }
-          if (update.$set) Object.assign(row, update.$set)
+          if (update.$set) {
+            for (const [key, value] of Object.entries(update.$set)) {
+              const path = key.split('.')
+              let target = row
+              for (const part of path.slice(0, -1)) target = target[part] ||= {}
+              if (path[0] === 'activeChallenge' && path.length === 1 && value && !value._id) value._id = id()
+              target[path.at(-1)] = value
+            }
+          }
           if (update.$inc) {
             for (const [k, v] of Object.entries(update.$inc)) row[k] = (row[k] || 0) + v
           }
@@ -386,6 +399,23 @@ function createInMemoryStore() {
         events.push(saved)
         return saved
       })
+      t.mock.method(SproutPointEvent, 'find', q => {
+        const rows = points.filter(event => matchUser(event, q) && (!q.eventType || (q.eventType.$in ? q.eventType.$in.includes(event.eventType) : event.eventType === q.eventType)) && (!q.points?.$gt || event.points > q.points.$gt))
+        return wrapLean(rows)
+      })
+      t.mock.method(SproutPointEvent, 'findOne', q => {
+        const row = points.find(event => matchUser(event, q) && event.eventKey === q.eventKey)
+        return Object.assign(Promise.resolve(row || null), { lean: async () => row ? { ...row } : null })
+      })
+      t.mock.method(SproutPointEvent, 'aggregate', async () => [{ _id: null, total: points.reduce((sum, event) => sum + event.points, 0) }])
+      t.mock.method(SproutPointEvent, 'create', async doc => {
+        if (points.some(event => String(event.userId) === String(doc.userId) && event.eventKey === doc.eventKey)) {
+          throw Object.assign(new Error('Duplicate point event'), { code: 11000 })
+        }
+        const saved = { _id: id(), createdAt: new Date(), ...doc }
+        points.push(saved)
+        return saved
+      })
     }
   }
 }
@@ -492,4 +522,99 @@ test('end-to-end streak lifecycle: aggregation, duplicate prevention, edit/delet
   const reloaded = await microSavingsService.getStatus(userId, email, now)
   assert.equal(reloaded.streak.current, 1)
   assert.equal(reloaded.streak.totalStreakSavings, status.streak.totalStreakSavings)
+})
+
+test('challenge awards verified points once, completes its goal, and keeps SP outside the savings balance', async t => {
+  const store = createInMemoryStore()
+  store.install(t)
+  const userId = new mongoose.Types.ObjectId().toString()
+  const email = 'challenge@example.com'
+  store.profiles.push({ userId, email, allowance: 15500, stipend: 0, fixedBills: 3100, savingsGoal: 0, openingBalance: 5000 })
+
+  let status = await microSavingsService.saveChallenge(userId, {
+    goalName: 'New headphones',
+    rewardName: 'Movie night with friends',
+    durationDays: 7,
+    difficulty: 'balanced',
+    roundUpsEnabled: false,
+    lowSpendingEnabled: true,
+    dailyProgressEnabled: true
+  }, email, new Date('2026-12-01T12:00:00.000Z'))
+
+  assert.equal(status.challenge.goalName, 'New headphones')
+  assert.equal(status.challenge.thresholdPercent, 80)
+  assert.equal(status.challenge.progressPercent, 0)
+
+  for (let day = 1; day <= 7; day += 1) {
+    const date = `2026-12-0${day}`
+    status = await microSavingsService.finalizeDay(userId, email, date, new Date(`${date}T12:00:00.000Z`))
+  }
+  assert.equal(status.challenge.status, 'completed')
+  assert.equal(status.challenge.completedDays, 7)
+  assert.equal(status.points.total, 140) // 7 daily awards + 3-day and 7-day bonuses
+  assert.equal(status.savingsBalance, 0)
+  assert.equal(status.points.badges.find(badge => badge.id === 'consistent-saver').unlocked, true)
+
+  status = await microSavingsService.finalizeDay(userId, email, '2026-12-07', new Date('2026-12-07T12:00:00.000Z'))
+  assert.equal(status.points.total, 140)
+})
+
+test('changing a verified expense reverses stale points and prevents backfilling a deleted no-spend day', async t => {
+  const store = createInMemoryStore()
+  store.install(t)
+  const userId = new mongoose.Types.ObjectId().toString()
+  const email = 'integrity@example.com'
+  store.profiles.push({ userId, email, allowance: 15500, stipend: 0, fixedBills: 3100, savingsGoal: 0, openingBalance: 5000 })
+  const now = new Date('2026-12-09T12:00:00.000Z')
+  await microSavingsService.saveChallenge(userId, {
+    goalName: 'Books & courses', durationDays: 7, difficulty: 'balanced',
+    roundUpsEnabled: false, lowSpendingEnabled: true, dailyProgressEnabled: true
+  }, email, now)
+  const transaction = { _id: new mongoose.Types.ObjectId(), userId, type: 'expense', category: 'Books', amountMinor: 20000, transactionDate: new Date('2026-12-09T10:00:00.000Z'), paymentStatus: 'paid' }
+  store.transactions.push(transaction)
+  await microSavingsService.onTransactionCreated(userId, email, transaction, now)
+  let status = await microSavingsService.finalizeDay(userId, email, '2026-12-09', now)
+  assert.equal(status.points.total, 10)
+
+  const previous = { ...transaction }
+  transaction.amountMinor = 50000
+  await microSavingsService.reconcileExpense(userId, email, transaction, previous, now)
+  status = await microSavingsService.getStatus(userId, email, now)
+  assert.equal(status.points.total, 0)
+  assert.ok(status.points.activity.some(event => event.eventType === 'reversal' && event.points === -10))
+
+  store.transactions.splice(store.transactions.indexOf(transaction), 1)
+  await microSavingsService.reconcileExpense(userId, email, { ...transaction, type: 'income' }, transaction, now)
+  await assert.rejects(
+    microSavingsService.finalizeDay(userId, email, '2026-12-09', new Date('2026-12-10T12:00:00.000Z')),
+    /Past no-spend days can’t be confirmed later/
+  )
+})
+
+test('a completed 30-day challenge earns its one-time bonus and reopens if a verified day changes', async t => {
+  const store = createInMemoryStore()
+  store.install(t)
+  const userId = new mongoose.Types.ObjectId().toString()
+  const email = 'thirty-day@example.com'
+  store.profiles.push({ userId, email, allowance: 15500, stipend: 0, fixedBills: 3100, savingsGoal: 0, openingBalance: 5000 })
+  let status = await microSavingsService.saveChallenge(userId, {
+    goalName: 'Emergency savings', durationDays: 30, difficulty: 'balanced',
+    roundUpsEnabled: false, lowSpendingEnabled: true, dailyProgressEnabled: true
+  }, email, new Date('2026-12-01T12:00:00.000Z'))
+
+  for (let day = 1; day <= 30; day += 1) {
+    const date = `2026-12-${String(day).padStart(2, '0')}`
+    status = await microSavingsService.finalizeDay(userId, email, date, new Date(`${date}T12:00:00.000Z`))
+  }
+  assert.equal(status.challenge.status, 'completed')
+  assert.equal(status.points.total, 920) // daily points, four streak bonuses, and 300 SP challenge bonus
+  assert.equal(status.points.badges.find(badge => badge.id === 'savings-champion').unlocked, true)
+
+  const transaction = { _id: new mongoose.Types.ObjectId(), userId, type: 'expense', category: 'Food', amountMinor: 100, transactionDate: new Date('2026-12-01T10:00:00.000Z'), paymentStatus: 'paid' }
+  store.transactions.push(transaction)
+  await microSavingsService.onTransactionCreated(userId, email, transaction, new Date('2026-12-30T12:00:00.000Z'))
+  status = await microSavingsService.getStatus(userId, email, new Date('2026-12-30T12:00:00.000Z'))
+  assert.equal(status.challenge.status, 'active')
+  assert.equal(status.challenge.completedDays, 29)
+  assert.equal(status.points.total, 610)
 })

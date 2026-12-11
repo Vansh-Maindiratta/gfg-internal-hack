@@ -152,6 +152,34 @@ test('What-If simulator accurately models impact on available cash, savings goal
   assert.ok(sim.trajectory.at(-1).simulatedReserveAndInvested > sim.trajectory[0].simulatedReserveAndInvested)
 })
 
+test('future liquidity projection does not repeat one-time logged income as monthly income', () => {
+  const snapshot = buildGuardrailSnapshot(makeContext({
+    summary: {
+      currentBalance: 9999484,
+      savingsBalance: 0,
+      monthlyIncome: 10000000,
+      monthlyExpenses: 190,
+      monthlyBudgetRemaining: -190
+    },
+    profile: { allowance: 0, stipend: 0, fixedBills: 0, savingsGoal: 0 },
+    cashFlow: {
+      period: { daysRemaining: 21, daysAfterToday: 20 },
+      overview: { averageDailySpending: 6.33, budgetUtilization: null },
+      forecast: { sufficientHistory: true, projectedRemainingExpenses: 126.6, runwayDays: 1579696 }
+    }
+  }))
+  const simulation = evaluateGuardrailScenario(snapshot, {
+    monthlySaving: 0,
+    monthlyInvestment: 0,
+    oneTimeInvestment: 0,
+    categoryId: 'liquid',
+    horizonMonths: 12
+  })
+
+  assert.ok(simulation.trajectory.at(-1).baselineCash < simulation.trajectory[0].baselineCash)
+  assert.ok(simulation.trajectory.at(-1).baselineCash < 9999484)
+})
+
 test('low-risk liquid investment within safe limits and funded buffer passes with Low risk', () => {
   const snapshot = buildGuardrailSnapshot(makeContext())
   const sim = evaluateGuardrailScenario(snapshot, {

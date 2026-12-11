@@ -140,7 +140,6 @@ function SmartInvest({ token, onTransactions, onGuardrails, onSessionExpired }) 
   return <main className="dashboard smart-invest-page">
     <section className="dashboard-welcome cashflow-welcome smart-invest-welcome">
       <div><div className="eyebrow"><span /> SMART INVEST</div><h1>Make room for what’s next.</h1><p>A savings estimate, liquidity check, and simple investment scenarios built from your Sprout records.</p></div>
-      <div className="smart-invest-badge">EDUCATIONAL<br />SIMULATIONS</div>
     </section>
 
     <section className="smart-overview-grid" aria-label="Financial overview">

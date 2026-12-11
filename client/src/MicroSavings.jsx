@@ -122,8 +122,8 @@ function MicroSavings({ token, onBack, onSessionExpired }) {
   const streakContributions = status?.streakContributions || []
 
   return <main className="dashboard micro-page">
-    <button className="back-link" type="button" onClick={onBack}>← Back to overview</button>
-    <section className="dashboard-welcome micro-welcome"><div><div className="eyebrow"><span /> AUTOMATED MICRO-SAVINGS &amp; STREAKS</div><h1>Little saves add up.</h1><p>Sweep round-ups and low-spending streak savings into your dedicated short-term bucket. No money moves outside Sprout.</p></div><div className="dashboard-mark">✳</div></section>
+   
+    <section className="dashboard-welcome micro-welcome"><div><div className="eyebrow"><span /> AUTOMATED MICRO-SAVINGS &amp; STREAKS</div><h1>Little saves add up.</h1><p>Sweep round-ups and low-spending streak savings into your dedicated short-term bucket.</p></div><div className="dashboard-mark">✳</div></section>
     {!status ? <p className="status" role="alert">{message || 'Could not load your micro-savings settings.'}</p> : <>
       <section className={`streak-feedback ${streak.todayStatus === 'qualified' ? 'qualified' : streak.streakReset ? 'reset' : ''}`} role="status">
         <div>

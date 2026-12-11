@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { savingsApi, transactionApi } from './api.js'
+import { transactionApi } from './api.js'
 import { mapCsvRow } from './csvMapping.js'
 
 const localToday = () => { const date = new Date(); return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}` }
@@ -27,8 +27,6 @@ function Transactions({ token, onBack, onSessionExpired }) {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [extracting, setExtracting] = useState(false)
-  const [savings, setSavings] = useState({ balance: 0, transactions: [] })
-  const [savingsEntry, setSavingsEntry] = useState({ type: 'deposit', amount: '', note: '' })
   const mappedCsvRows = useMemo(() => csvData ? csvData.rows.map(row => ({ row, transaction: mapCsvRow(row, csvData.headers, csvMapping) })) : [], [csvData, csvMapping])
   const validCsvRows = mappedCsvRows.filter(({ transaction }) => transaction.amount > 0 && transaction.type && transaction.transactionDate)
 
@@ -57,26 +55,7 @@ function Transactions({ token, onBack, onSessionExpired }) {
     finally { setLoading(false) }
   }
 
-  async function loadSavings() {
-    try {
-      const response = await savingsApi.list(token)
-      const result = await response.json()
-      if (response.status === 401) return onSessionExpired(result.message)
-      if (response.ok) setSavings(result)
-    } catch { /* ignore background refresh errors */ }
-  }
-
   useEffect(() => { loadTransactions(1) }, [token, filters.type, filters.category, filters.search, filters.from, filters.to])
-  useEffect(() => {
-    let cancelled = false
-    savingsApi.list(token).then(async response => {
-      const result = await response.json()
-      if (response.status === 401) return onSessionExpired(result.message)
-      if (response.ok && !cancelled) setSavings(result)
-      else if (!response.ok && !cancelled) setStatus(result.message || 'Could not load savings.')
-    }).catch(error => { if (!cancelled) setStatus(error.message) })
-    return () => { cancelled = true }
-  }, [token])
 
 function fill(data) { setForm({ ...empty, ...data, amount: String(data.amount ?? ''), transactionDate: data.transactionDate ? data.transactionDate.slice(0, 10) : data.source === 'ocr' ? '' : empty.transactionDate }) }
   function change(event) { setForm(current => ({ ...current, [event.target.name]: event.target.value })); setStatus('') }
@@ -162,7 +141,7 @@ function fill(data) { setForm({ ...empty, ...data, amount: String(data.amount ??
         confirmation += ' Your low-spending streak has reset.'
       }
       setForm(empty); setEditing(''); setStatus(confirmation)
-      await Promise.all([loadTransactions(1), loadSavings()])
+      await loadTransactions(1)
     } catch (error) { setStatus(error.message === 'Failed to fetch' ? 'Can’t reach the server.' : error.message) }
     finally { setSaving(false) }
   }
@@ -174,25 +153,11 @@ function fill(data) { setForm({ ...empty, ...data, amount: String(data.amount ??
       const result = response.status === 204 ? {} : await response.json()
       if (response.status === 401) return onSessionExpired(result.message)
       if (!response.ok) throw new Error(result.message || 'Could not delete transaction.')
-      setStatus('Transaction deleted.'); await Promise.all([loadTransactions(Math.max(1, data.page)), loadSavings()])
-    } catch (error) { setStatus(error.message) }
-  }
-
-  async function submitSavings(event) {
-    event.preventDefault()
-    try {
-      const response = await savingsApi.create(token, { ...savingsEntry, amount: Number(savingsEntry.amount) })
-      const result = await response.json()
-      if (response.status === 401) return onSessionExpired(result.message)
-      if (!response.ok) throw new Error(result.message || 'Could not update savings.')
-      setSavings(current => ({ balance: result.balance, transactions: [result.transaction, ...current.transactions].slice(0, 100) }))
-      setSavingsEntry(current => ({ ...current, amount: '', note: '' }))
-      setStatus('Savings updated.')
+      setStatus('Transaction deleted.'); await loadTransactions(Math.max(1, data.page))
     } catch (error) { setStatus(error.message) }
   }
 
   return <main className="dashboard transaction-page">
-    <button className="back-link" type="button" onClick={onBack}>← Back to overview</button>
     <section className="dashboard-welcome transaction-welcome"><div><div className="eyebrow"><span /> YOUR FINANCIAL LEDGER</div><h1>Transactions.</h1><p>Record and review the money coming in and going out.</p></div><div className="dashboard-mark">₹</div></section>
     <section className="transaction-grid">
       <form className="form-panel transaction-form" onSubmit={submit}>
@@ -239,21 +204,11 @@ function fill(data) { setForm({ ...empty, ...data, amount: String(data.amount ??
         {editing && <button type="button" className="back-link" onClick={() => { setEditing(''); setForm(empty) }}>Cancel edit</button>}
         {status && <p className={`status ${/saved|updated|deleted|Review every/.test(status) ? 'success' : ''}`} role="status">{status}</p>}
       </form>
-      <aside className="transaction-history"><div className="history-heading"><div><div className="eyebrow"><span /> LEDGER</div><h2>History</h2></div><span>{data.total} total</span></div>
+      <aside className="transaction-history"><div className="history-heading"><div><div className="eyebrow"><span /></div><h2>History</h2></div><span>{data.total} total</span></div>
         <div className="history-filters"><select aria-label="Filter type" value={filters.type} onChange={e => setFilters(f => ({ ...f, type: e.target.value }))}><option value="">All types</option><option value="income">Income</option><option value="expense">Expense</option></select><select aria-label="Filter category" value={filters.category} onChange={e => setFilters(f => ({ ...f, category: e.target.value }))}><option value="">All categories</option>{categories.map(c => <option key={c}>{c}</option>)}</select><input aria-label="Search transactions" placeholder="Search merchant…" value={filters.search} onChange={e => setFilters(f => ({ ...f, search: e.target.value }))} /><input aria-label="From date" type="date" value={filters.from} onChange={e => setFilters(f => ({ ...f, from: e.target.value }))} /><input aria-label="To date" type="date" value={filters.to} onChange={e => setFilters(f => ({ ...f, to: e.target.value }))} /></div>
         {loading ? <p className="empty-history">Loading transactions…</p> : data.transactions.length === 0 ? <p className="empty-history">No transactions match this view.</p> : <div className="history-list">{data.transactions.map(item => <article className="history-item" key={item._id}><span className={`history-icon ${item.type}`}>{item.type === 'income' ? '+' : '−'}</span><span className="history-description"><strong>{item.merchant || item.description || item.category}</strong><small>{item.category} · {new Date(item.transactionDate).toLocaleDateString()} · {item.paymentMethod || item.source} · {item.paymentStatus}</small></span><strong className={item.type}>{item.type === 'income' ? '+' : '−'}{money(item.amount)}</strong><button className="link-btn" type="button" onClick={() => { setEditing(item._id); fill(item); setMode('manual') }}>Edit</button><button className="link-btn" type="button" onClick={() => remove(item)}>Delete</button></article>)}</div>}
         <div className="history-pagination"><button disabled={data.page <= 1} onClick={() => loadTransactions(data.page - 1)}>Previous</button><span>Page {data.page} of {Math.max(data.pages, 1)}</span><button disabled={data.page >= data.pages} onClick={() => loadTransactions(data.page + 1)}>Next</button></div>
       </aside>
-    </section>
-    <section className="savings-preserved">
-      <div><div className="eyebrow"><span /> SAVINGS POT</div><h2>{money(savings.balance)}</h2><p>Your deposit and withdrawal tracker.</p></div>
-      <form onSubmit={submitSavings} className="savings-quick-form">
-        <select aria-label="Savings activity" value={savingsEntry.type} onChange={e => setSavingsEntry(current => ({ ...current, type: e.target.value }))}><option value="deposit">Add savings</option><option value="withdrawal">Withdraw savings</option></select>
-        <input aria-label="Savings amount" type="number" min="1" max="10000000" step="1" placeholder="Whole rupees" value={savingsEntry.amount} onChange={e => setSavingsEntry(current => ({ ...current, amount: e.target.value }))} required />
-        <input aria-label="Savings note" maxLength="120" placeholder="Optional note" value={savingsEntry.note} onChange={e => setSavingsEntry(current => ({ ...current, note: e.target.value }))} />
-        <button type="submit">Update savings</button>
-      </form>
-      {savings.transactions.length > 0 && <div className="savings-history">{savings.transactions.slice(0, 5).map(item => <span key={item._id}>{item.type === 'deposit' ? '+' : '−'}{money(item.amount)} · {item.note || 'Savings transaction'}</span>)}</div>}
     </section>
   </main>
 }

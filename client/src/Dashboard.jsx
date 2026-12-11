@@ -100,7 +100,6 @@ function Dashboard({ user, form, hasProfile, onEditProfile, token, onSessionExpi
             : 'Add your monthly income, bills, and savings goal to see a useful snapshot here.'}</p>
         </div>
         <button type="button" onClick={onEditProfile}>{hasProfile ? 'Update plan' : 'Build my plan'} <span>↗</span></button>
-        <button type="button" onClick={onTransactions}>Add transaction <span>↗</span></button>
       </section>
     </main>
   )

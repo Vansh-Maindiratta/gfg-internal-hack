@@ -14,9 +14,9 @@ function AuthPanel({ mode, setMode, form, onFormChange, onSubmit, onGoogle, load
     <section className="form-panel">
       <div className="form-heading">
         <div>
-          <div className="eyebrow form-eyebrow">01 <span className="mini-line" /> {mode === 'login' ? 'WELCOME BACK' : 'CREATE ACCOUNT'}</div>
+          <div className="eyebrow form-eyebrow"><span className="mini-line" /> {mode === 'login' ? 'WELCOME BACK' : 'CREATE ACCOUNT'}</div>
           <h2>{mode === 'login' ? <>Sign in to<br />your Sprout space.</> : <>Create your<br />Sprout account.</>}</h2>
-          <p>{mode === 'login' ? 'Sign in with your email and password, or continue with Google.' : 'Start with your email or Google to save your monthly plan.'}</p>
+          <p>{mode === 'login' ? '' : 'Start with your email or Google to save your monthly plan.'}</p>
         </div>
         <div className="form-illustration"><span>₹</span><i>✳</i><b>↗</b></div>
       </div>
@@ -27,7 +27,7 @@ function AuthPanel({ mode, setMode, form, onFormChange, onSubmit, onGoogle, load
           <label className="field"><span>Password</span><input type="password" name="password" value={form.password} onChange={onFormChange} placeholder={mode === 'register' ? 'At least 6 characters' : 'Enter your password'} required minLength="6" maxLength="128" /></label>
         </div>
         <div className="form-footer">
-          <span className="secure"><span>⌑</span> Your details stay yours</span>
+         
           <button type="submit" disabled={loading}>{loading ? 'Please wait…' : mode === 'login' ? 'Login' : 'Create account'} <span>↗</span></button>
         </div>
       </form>
@@ -37,7 +37,7 @@ function AuthPanel({ mode, setMode, form, onFormChange, onSubmit, onGoogle, load
       <div className="auth-switch">
         {mode === 'login' ? <>New to Sprout? <button type="button" className="link-btn" onClick={() => { setMode('register'); setStatus('') }}>Create an account</button></> : <>Already have an account? <button type="button" className="link-btn" onClick={() => { setMode('login'); setStatus('') }}>Sign in</button></>}
       </div>
-      <div className="form-footnote">NO PERFECT NUMBERS NEEDED. JUST A PLACE TO BEGIN.</div>
+    
     </section>
   )
 }

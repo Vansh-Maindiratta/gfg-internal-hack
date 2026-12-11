@@ -289,11 +289,10 @@ function App() {
         <div className="preview-card">
           <div className="preview-top"><span>YOUR MONTHLY SNAPSHOT</span><span className="sparkle">✳</span></div>
           <div className="preview-title">A plan that feels like yours.</div>
-          <div className="bar-label"><span>Ready to plan</span><span>01 / 03</span></div>
+          <div className="bar-label"><span>Ready to plan</span></div>
           <div className="progress"><span /></div>
-          <div className="preview-bottom"><span className="avatar">✿</span><span>Start with the basics<br /><strong>Your money, your pace.</strong></span><span className="arrow">↗</span></div>
         </div>
-        <div className="trust-note"><span>✦</span> No judgement. Just a better starting point.</div>
+        
       </aside>
 
       {checkingSession ? (
@@ -309,13 +308,13 @@ function App() {
         </section>
       ) : user ? (
         <section className="form-panel">
-          <div className="form-heading"><div><div className="eyebrow form-eyebrow">01 <span className="mini-line" /> GETTING STARTED</div><h2>Let’s get to know<br />your money.</h2><p>A few basics help us make a plan that fits your real life.</p></div><div className="form-illustration"><span>₹</span><i>✳</i><b>↗</b></div></div>
+          <div className="form-heading"><div><div className="eyebrow form-eyebrow"><span className="mini-line" /> GETTING STARTED</div><h2>Let’s get to know<br />your money.</h2><p>A few basics help us make a plan that fits your real life.</p></div><div className="form-illustration"><span>₹</span><i>✳</i><b>↗</b></div></div>
           <form onSubmit={submit}>
             <div className="field-row"><label className="field"><span>Your name</span><input name="name" value={form.name} onChange={update} placeholder="e.g. Aanya Sharma" required minLength="2" maxLength="60" /></label><label className="field"><span>Email address</span><input type="email" name="email" value={form.email} readOnly required maxLength="120" /></label></div>
             <div className="section-label"><span>THE MONTHLY NUMBERS</span><span>IN INDIAN RUPEES <b>₹</b></span></div>
             <div className="money-grid">{fields.map((field, index) => <label className="field money-field" key={field.name}><span><i>{field.icon}</i>{field.label}</span><div className="amount-wrap"><span>₹</span><input type="number" name={field.name} value={form[field.name]} onChange={update} placeholder={index === 1 ? '0' : '5,000'} min="0" max="10000000" step="1" required /></div><small>{field.hint}</small></label>)}</div>
             <div className="plan-strip"><span className="plan-icon">✳</span><span><strong>Your plan starts with clarity.</strong><small>We’ll use these numbers to help you set a comfortable daily budget.</small></span><span className="plan-arrow">↗</span></div>
-            <div className="form-footer"><span className="secure"><span>⌑</span> Your details stay yours</span><button type="submit" disabled={loading}>{loading ? 'Saving…' : 'Build my starting plan'} <span>↗</span></button></div>
+            <div className="form-footer"><button type="submit" disabled={loading}>{loading ? 'Saving…' : 'Build my starting plan'} <span>↗</span></button></div>
             {status && <p className={`status ${status.startsWith('Your profile') ? 'success' : ''}`} role="status">{status}</p>}
           </form>
           <div className="form-footnote">NO PERFECT NUMBERS NEEDED. JUST A PLACE TO BEGIN.</div>

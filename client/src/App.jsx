@@ -1,4 +1,10 @@
 import AuthPanel from './AuthPanel.jsx'
+import coinsArtwork from '../assets/coins.png'
+import graphArtwork from '../assets/graph.png'
+import lockerArtwork from '../assets/locker.png'
+import notesArtwork from '../assets/notes.png'
+import piggyArtwork from '../assets/piggy.png'
+import welcomeAnimation from '../assets/web-gif.mp4'
 import { authApi, profileApi } from './api.js'
 import Dashboard from './Dashboard.jsx'
 import Transactions from './Transactions.jsx'
@@ -241,9 +247,9 @@ function App() {
     }
   }
 
-  return <main className="page">
+  return <main className={`page ${user ? '' : 'auth-page'}`}>
     <header className="topbar">
-      <a className="brand" href="#home"><span className="brand-mark">s</span> Sprout</a>
+      <a className="brand" href="#home"><span className="brand-mark">S</span> Sprout</a>
       <span className="top-note">A little more in control.</span>
       {!user && (
         <span className="step-tag"><span className="step-dot" /> {checkingSession ? 'CHECKING SESSION' : 'SIGN IN TO CONTINUE'}</span>
@@ -282,17 +288,18 @@ function App() {
       />
     ) : (
     <section className="layout" id="home">
-      <aside className="intro">
-        <div className="eyebrow"><span /> MONEY, MADE MINDFUL</div>
-        <h1>Small steps.<br /><span>Brighter</span> money<br />habits.</h1>
-        <p className="intro-copy">Your student life has enough surprises. Your money doesn’t have to be one of them.</p>
-        <div className="preview-card">
-          <div className="preview-top"><span>YOUR MONTHLY SNAPSHOT</span><span className="sparkle">✳</span></div>
-          <div className="preview-title">A plan that feels like yours.</div>
-          <div className="bar-label"><span>Ready to plan</span></div>
-          <div className="progress"><span /></div>
+      <aside className="intro auth-visual" aria-label="Sprout welcome animation">
+        <div className="auth-artwork-stage">
+          <img className="auth-art auth-art-graph" src={graphArtwork} alt="" aria-hidden="true" />
+          <img className="auth-art auth-art-plant" src={graphArtwork} alt="" aria-hidden="true" />
+          <img className="auth-art auth-art-locker" src={lockerArtwork} alt="" aria-hidden="true" />
+          <img className="auth-art auth-art-coins" src={coinsArtwork} alt="" aria-hidden="true" />
+          <img className="auth-art auth-art-notes" src={notesArtwork} alt="" aria-hidden="true" />
+          <img className="auth-art auth-art-piggy" src={piggyArtwork} alt="" aria-hidden="true" />
+          <div className="auth-visual-frame">
+            <video className="auth-visual-video" src={welcomeAnimation} autoPlay loop muted playsInline aria-label="A calming looping animation" />
+          </div>
         </div>
-        
       </aside>
 
       {checkingSession ? (

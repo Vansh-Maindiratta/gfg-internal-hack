@@ -27,8 +27,8 @@ function ProjectionChart({ scenarios, totalInvested }) {
         const yy = 40 + step * 75
         return <g key={step}><line x1="60" x2="960" y1={yy} y2={yy} className="chart-gridline" /><text x="52" y={yy - 5} textAnchor="end" className="chart-axis-label">{money(value)}</text></g>
       })}
-      <path d={path(principal.map(item => ({ estimatedValue: item.value })))} className="chart-invested-line" />
-      {series.map(item => <path key={item.id} d={path(item.projection)} className={`investment-${item.id}-line`} />)}
+      <path d={path(principal.map(item => item.value))} className="chart-invested-line" />
+      {series.map(item => <path key={item.id} d={path(item.projection.map(point => point.estimatedValue))} className={`investment-${item.id}-line`} />)}
       {axes.map(index => <text key={index} x={x(index)} y="315" textAnchor={index === 0 ? 'start' : index === first.length - 1 ? 'end' : 'middle'} className="chart-axis-label">{first[index].month === 0 ? 'Start' : `Month ${first[index].month}`}</text>)}
     </svg>
   </div>
